@@ -230,7 +230,9 @@ android {
         }
 
         release {
-            signingConfig = signingConfigs.getByName("release")
+            if (!providers.gradleProperty("operitSkipSigning").isPresent) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles("proguard-rules.pro")
             if (operitExternalRuntime) {
                 proguardFiles(operitModuleAndroid.file("proguard-rules.pro"))

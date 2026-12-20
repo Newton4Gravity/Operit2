@@ -31,7 +31,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildTypes.getByName("debug").applicationIdSuffix = ".debug"
-    if (embedded) {
+    if (embedded && !providers.gradleProperty("operitSkipSigning").isPresent) {
         val main = requireNotNull(mainAndroid)
         signingConfigs.getByName("debug").initWith(requireNotNull(main.buildTypes.getByName("debug").signingConfig))
         signingConfigs.create("operitRelease").initWith(requireNotNull(main.buildTypes.getByName("release").signingConfig))

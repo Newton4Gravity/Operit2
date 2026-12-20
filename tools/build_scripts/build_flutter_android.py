@@ -197,10 +197,14 @@ def main() -> int:
     if args.build_number:
         command.extend(["--build-number", args.build_number])
     build_env = None
-    if args.impeller_backend:
+    if args.impeller_backend or args.skip_signing:
         # Gradle project properties also arrive through ORG_GRADLE_PROJECT_*
         # environment variables, so the flutter CLI needs no extra flag.
-        build_env = {"ORG_GRADLE_PROJECT_operitImpellerBackend": args.impeller_backend}
+        build_env = {}
+        if args.impeller_backend:
+            build_env["ORG_GRADLE_PROJECT_operitImpellerBackend"] = args.impeller_backend
+        if args.skip_signing:
+            build_env["ORG_GRADLE_PROJECT_operitSkipSigning"] = "true"
     run(command, cwd=FLUTTER_APP_DIR, env=build_env)
 
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
