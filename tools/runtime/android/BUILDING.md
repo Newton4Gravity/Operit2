@@ -12,6 +12,9 @@ Docker is not used.
 - Android NDK r29-beta4
 - Alpine 3.23.8 minirootfs shared with the other product runtimes
 
+The rootfs builder requires an x86_64 Linux/WSL host and produces an aarch64
+(`arm64-v8a`) rootfs. ARM/aarch64 hosts are not supported yet.
+
 The Operit PRoot changes are stored in:
 
 ```text
