@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Builds the aarch64 Alpine rootfs for the default Android proot terminal.
+# Requires an x86_64 Linux/WSL host; ARM/aarch64 hosts are not supported yet.
+# Packages: bash python3 nodejs~24 npm uv pnpm ca-certificates git curl ripgrep.
+
+host_arch="$(uname -m)"
+if [[ "$host_arch" != "x86_64" ]]; then
+    {
+        printf 'Unsupported build host architecture: %s\n' "$host_arch"
+        printf 'This rootfs builder supports x86_64 Linux/WSL hosts only;\n'
+        printf 'ARM/aarch64 host support is a separate task.\n'
+    } >&2
+    exit 1
+fi
+
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd "$script_dir/../../.." && pwd)"
 asset_dir="$repo_dir/apps/flutter/app/android/app/src/main/assets/android-runtime"
@@ -19,7 +33,6 @@ PY
 )
 mirror="${alpine_config[0]}"
 branch="${alpine_config[1]}"
-host_arch="x86_64"
 
 packages=(
     bash
@@ -29,6 +42,9 @@ packages=(
     uv
     pnpm
     ca-certificates
+    git
+    curl
+    ripgrep
 )
 
 abis=(
@@ -50,6 +66,47 @@ require_path() {
         echo "Required path does not exist: $path" >&2
         exit 1
     }
+}
+
+verify_rootfs_packages() {
+    local database="$1"
+    local package
+    local missing=()
+
+    for package in git curl ripgrep; do
+        if ! awk -v package_name="$package" '
+            BEGIN { RS = ""; found = 0 }
+            $0 ~ ("(^|\n)P:" package_name "(\n|$)") { found = 1 }
+            END { exit found ? 0 : 1 }
+        ' "$database"; then
+            missing+=("$package")
+        fi
+    done
+
+    if (( ${#missing[@]} > 0 )); then
+        printf 'Required Alpine package(s) missing from installed APK database: %s\n' "${missing[*]}" >&2
+        exit 1
+    fi
+    printf 'Verified Alpine rootfs packages: git curl ripgrep\n'
+}
+
+verify_rootfs_archive() {
+    local archive="$1"
+    local listing
+    local entry
+
+    listing="$(tar -tzf "$archive")"
+    for entry in \
+        ./lib/apk/db/installed \
+        ./usr/bin/git \
+        ./usr/bin/curl \
+        ./usr/bin/rg; do
+        if ! grep -qx -- "$entry" <<< "$listing"; then
+            printf 'Produced rootfs archive is missing expected path: %s\n' "$entry" >&2
+            return 1
+        fi
+    done
+    printf 'Verified rootfs archive contains the APK database and required tools\n'
 }
 
 download_checked() {
@@ -173,7 +230,7 @@ build_rootfs_for_abi() {
     test -n "$sha256"
 
     archive_path="$downloads_dir/$file"
-    download_checked "$mirror/$release_branch/releases/$alpine_arch/$file" "$archive_path" "$sha256"
+    download_checked "$mirror/$branch/releases/$alpine_arch/$file" "$archive_path" "$sha256"
 
     root_dir="$work_dir/$abi/rootfs"
     output_dir="$asset_dir/$abi"
@@ -196,6 +253,7 @@ build_rootfs_for_abi() {
         add "${packages[@]}"
 
     python3 "$repo_dir/tools/runtime/node24/verify_alpine_node24.py" "$root_dir/lib/apk/db/installed"
+    verify_rootfs_packages "$root_dir/lib/apk/db/installed"
 
     rm -rf "$root_dir/var/cache/apk"
     mkdir -p "$root_dir/var/cache/apk"
@@ -204,6 +262,7 @@ build_rootfs_for_abi() {
 
     tar --numeric-owner --sort=name --mtime='UTC 2026-01-01' -cf - -C "$root_dir" . | gzip -n > "$output_path"
     sha256sum "$output_path" > "$output_path.sha256"
+    verify_rootfs_archive "$output_path"
 }
 
 mkdir -p "$downloads_dir" "$work_dir" "$asset_dir"

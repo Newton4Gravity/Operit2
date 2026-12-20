@@ -12,6 +12,8 @@ export function registerToolPkg(): boolean {
         id: "super_admin_idle_sessions", source: "interval",
         trigger: { kind: "interval", intervalMs: 60000 }, function: onClock,
     });
+    // The SDK has no chat-end event (only before_create/before_history_truncate), so pins are reclaimed by
+    // the safety reaper in sweepIdleSessions after long idle/crash, not by a chat lifecycle hook.
     return true;
 }
 

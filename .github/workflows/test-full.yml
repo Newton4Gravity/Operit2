@@ -1,0 +1,112 @@
+# Non-blocking full/nightly test suite.
+#
+# These jobs run on a weekly schedule and on manual dispatch only. Every job
+# uses continue-on-error so a failure here never blocks a pull request or
+# merge; treat results as advisory while coverage is proven. The blocking gate
+# for pull_request and push is .github/workflows/test-gate.yml.
+#
+# Jobs are intentionally broad but not exhaustive:
+# - js-tests: runs all 126 tools/tests/*.test.mjs files. Platform-specific
+#   files (android/windows/macOS) may fail on ubuntu-24.04 because they need
+#   platform tooling (e.g. rustc/adb) that this job does not install.
+# - rust-focused: same targeted commands as test-gate (operit-util,
+#   incremental_updates, operit-tools native_filesystem_boundary).
+# - flutter-tests: copies the setup pattern from
+#   .github/workflows/incremental-updates.yml (Dart 3.11.5, FVM 4.3.0, asset
+#   generation, then fvm flutter test on the update tests).
+# - python-tests: runs the offline, stdlib-only Python regression tests.
+#   Full `python3 -m pytest tools/tests` discovery is not used because many
+#   files there require Android/macOS/iOS/OHOS tooling or network access.
+
+name: Test Full (Nightly)
+
+on:
+  schedule:
+    - cron: '0 2 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  js-tests:
+    name: All JavaScript regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run all JS test files
+        continue-on-error: true
+        run: node --test tools/tests/*.test.mjs
+
+  rust-focused:
+    name: Focused Rust tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Run operit-util library tests
+        run: cargo test --locked --manifest-path core/Cargo.toml -p operit-util
+      - name: Run existing incremental-updates Rust test
+        run: cargo test --locked --manifest-path core/Cargo.toml -p operit-util --test incremental_updates
+      - name: Run terminal/host test (native filesystem boundary)
+        run: cargo test --locked --manifest-path core/Cargo.toml -p operit-tools --test native_filesystem_boundary
+
+  flutter-tests:
+    name: Flutter tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: true
+    env:
+      FVM_VERSION: 4.3.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Install bootstrap Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.11.5
+      - name: Install FVM
+        run: |
+          dart pub global activate fvm "$FVM_VERSION"
+          echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+      - name: Install project Flutter SDK
+        working-directory: apps/flutter/app
+        run: fvm install --skip-pub-get
+      - name: Generate runtime assets and Dart proxies
+        run: |
+          python3 plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload
+          python3 tools/build_scripts/models_dev_bundle.py
+          cargo check --locked --manifest-path core/crates/proxy/local/Cargo.toml --quiet
+          test -s apps/flutter/app/lib/core/proxy/generated/CoreProxyClients.g.dart
+          test -s apps/flutter/app/lib/core/proxy/generated/CoreProxyModels.g.dart
+      - name: Run Flutter update tests
+        working-directory: apps/flutter/app
+        continue-on-error: true
+        run: fvm flutter test test/update/core_app_update_backend_test.dart test/update/app_update_test.dart test/update/app_update_base_prompt_test.dart
+
+  python-tests:
+    name: Self-contained Python tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run offline Python regression tests
+        continue-on-error: true
+        run: |
+          python3 tools/tests/test_arm64_rootfs.py
+          python3 tools/tests/test_peer_protocol.py
+          python3 tools/tests/test_models_dev_bundle.py

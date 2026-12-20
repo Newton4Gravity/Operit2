@@ -1,0 +1,79 @@
+# Blocking test gate for pull_request and push.
+#
+# Runs the terminal regression tests that were not previously wired into CI
+# (tools/tests/super_admin_sdk_requests.test.mjs,
+# tools/tests/terminal_streaming.test.mjs) plus the super_admin session
+# lifecycle plugin test (plugins/packages/buildin/super_admin/tests/sessions.test.ts)
+# and a focused, non-workspace-wide Rust test set. Kept small on purpose so it stays well under 20 minutes and
+# can block merges reliably. The broad full/nightly suites live in
+# test-full.yml and are non-blocking.
+#
+# Assumptions:
+# - Default branch is not restricted; the gate runs on every pull_request and
+#   push. Restrict `on.push.branches: [main]` if main is the default branch.
+# - `operit-host-native-terminal` is NOT a member of the core workspace
+#   (core/Cargo.toml); terminal/host coverage is therefore provided by the
+#   `operit-tools` `native_filesystem_boundary` test target, which dev-depends
+#   on `operit-host-native-terminal`.
+# - No secrets or Android SDK are required.
+
+name: Test Gate
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  terminal-tests:
+    name: Terminal regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install TypeScript 5.9.3 into .ci-tools/typescript
+        run: |
+          corepack enable pnpm
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+      - name: Run terminal SDK regression tests
+        timeout-minutes: 20
+        run: node --test tools/tests/super_admin_sdk_requests.test.mjs tools/tests/terminal_streaming.test.mjs
+      - name: Run super_admin session lifecycle tests
+        timeout-minutes: 5
+        run: node --test plugins/packages/buildin/super_admin/tests/sessions.test.ts
+
+  rust-focused:
+    name: Focused Rust tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Run operit-util library tests
+        run: cargo test --locked --manifest-path core/Cargo.toml -p operit-util
+      - name: Run existing incremental-updates Rust test
+        run: cargo test --locked --manifest-path core/Cargo.toml -p operit-util --test incremental_updates
+      - name: Run terminal/host test (native filesystem boundary)
+        run: cargo test --locked --manifest-path core/Cargo.toml -p operit-tools --test native_filesystem_boundary
+
+  python-rootfs-smoke:
+    name: ARM64 rootfs smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run arm64 rootfs regression tests
+        run: python3 tools/tests/test_arm64_rootfs.py

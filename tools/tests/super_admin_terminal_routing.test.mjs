@@ -266,15 +266,34 @@ test('one-shot completion saves output and awaits resource release before return
   assert.equal(f.files.get(result.output_saved_to), 'x'.repeat(12001));
 });
 
-/** Teardown failures must be visible instead of returning a successful receipt with leaked resources. */
-test('one-shot completion reports thrown and structured close failures', async () => {
+/** A failed cleanup close must not mask the command result or throw from the tool. */
+test('one-shot cleanup close failures are best-effort and preserve the command result', async () => {
   for (const thrown of [true, false]) {
     const f = managedFixture();
-    f.context.Tools.System.terminal.close = async function() {
+    const logs = [];
+    const originalLog = f.context.console.log;
+    f.context.console.log = (...args) => logs.push(args.map(String).join(' '));
+    f.context.Tools.System.terminal.close = async function(sessionId) {
+      f.calls.push({operation: 'close', sessionId});
       if (thrown) throw new Error('Host refused close');
+      for (const [key, session] of f.sessions) {
+        if (session.sessionId === sessionId) { f.sessions.delete(key); break; }
+      }
       return {success:false, message:'Host refused close'};
     };
-    await assert.rejects(f.tools.terminal({command:'pwd'}), /Host refused close/);
+    const result = await f.tools.terminal({command:'pwd'});
+    assert.equal(result.exitCode, 0);
+    assert.ok(f.calls.some(call => call.operation === 'close'), 'cleanup close was attempted');
+    f.context.console.log = originalLog;
+    if (thrown) {
+      assert.equal(f.errors.length, 1);
+      assert.match(f.errors[0][0], /Host refused close/);
+      assert.equal(f.sessions.size, 1, 'a failed close retains the session for retry');
+    } else {
+      assert.equal(f.errors.length, 0, 'a structured close failure does not surface as an error');
+      assert.ok(logs.some(line => line.includes('Cleanup close reported failure')), 'structured close failure is logged');
+      assert.equal(f.sessions.size, 0);
+    }
   }
 });
 
@@ -313,13 +332,19 @@ test('interactive open preserves the live shell until explicit close', async () 
   assert.equal(f.sessions.size,0);
 });
 
-/** Checks unknown and unavailable IDs fail before any execution reaches the host. */
-test('invalid profile selection fails without starting a command', async () => {
+/** Unknown profile IDs fall back to the default with an intermediate warning; unavailable profiles still reject. */
+test('unknown profile falls back to the default and unavailable profiles still reject', async () => {
   const f = managedFixture();
-  await assert.rejects(f.tools.terminal({command:'id',profileId:'missing'}),/not registered/);
-  f.terminalInfo.profiles[0].available = false;
-  await assert.rejects(f.tools.terminal({command:'id'}),/unavailable/);
-  assert.equal(f.calls.length,0);
+  const result = await f.tools.terminal({command:'id',profileId:'missing'});
+  assert.equal(result.exitCode, 0);
+  assert.equal(f.receipts.get(result.sessionId).terminal, 'proot');
+  assert.deepEqual(f.calls.filter(call => call.operation === 'selectedProfile').map(call => call.profileId), ['ubuntu_a']);
+  assert.ok(f.intermediate.some(event => typeof event === 'string' && /no longer registered/.test(event)));
+  // Unavailable profiles are rejected before any execution reaches the host.
+  const g = managedFixture();
+  g.terminalInfo.profiles[0].available = false;
+  await assert.rejects(g.tools.terminal({command:'id'}), /unavailable/);
+  assert.equal(g.calls.filter(call => call.operation === 'observe').length, 0);
 });
 
 /** Preserves exact-profile identity and large output while the package runtime owns waiting. */
@@ -529,8 +554,8 @@ test('input and screen remain independent from a pending command result wait', a
   await other;
 });
 
-/** Proves cleanup runs from the durable Host hook without another AI tool invocation. */
-test('the plugin reclaims exited interactive sessions at ten idle minutes', async () => {
+/** Pinned interactive sessions are not reclaimed by the idle sweeper at ten minutes. */
+test('a pinned interactive session survives idle sweeps until explicit close', async () => {
   const f = managedFixture();
   assert.equal(f.hooks.length, 1);
   assert.equal(f.hooks[0].trigger.intervalMs, 60000);
@@ -540,33 +565,38 @@ test('the plugin reclaims exited interactive sessions at ten idle minutes', asyn
   assert.equal(f.sessions.size, 1);
   f.setTime(600000);
   await f.hooks[0].function();
+  assert.equal(f.sessions.size, 1, 'pinned sessions are not reclaimed by the idle sweeper');
+  assert.equal([...f.sessions.values()][0].sessionId, first.sessionId);
+  await f.tools.input({sessionId: first.sessionId, input:'c', control:'ctrl'});
+  f.setTime(600000);
+  await f.hooks[0].function();
+  assert.equal(f.sessions.size, 1, 'activity keeps the pin alive');
+  await f.tools.close({sessionId: first.sessionId});
   assert.equal(f.sessions.size, 0);
-  assert.equal(f.calls.filter(call => call.operation === 'closeIfIdle').length, 1);
-  assert.notEqual((await exitedInteractive(f)).sessionId, first.sessionId);
+  assert.equal(f.calls.filter(call => call.operation === 'closeIfIdle').length, 0);
 });
 
-/** Restarts the inactivity deadline for commands, screen reads and interactive input. */
-test('interactive session activity resets only the used session deadline', async () => {
+/** Activity on one pinned session refreshes its pin; inactive pins are reaped by the 24h safety reaper. */
+test('pinned interactive sessions survive idle sweeps and activity refreshes the pin', async () => {
   const f = managedFixture();
   const a = await exitedInteractive(f);
   const b = await exitedInteractive(f, 'ubuntu_b');
-  f.setTime(500000);
-  await f.tools.get_screen({sessionId:a.sessionId});
   f.setTime(600000);
   await f.main.onClock();
-  assert.equal(f.sessions.size, 1);
+  assert.equal(f.sessions.size, 2, 'both pinned sessions survive the 10-minute idle sweep');
+  f.setTime(23 * 60 * 60 * 1000 + 59 * 60 * 1000 - 1);
+  await f.main.onClock();
+  assert.equal(f.sessions.size, 2);
+  await f.tools.input({sessionId:a.sessionId, input:'c', control:'ctrl'});
+  f.setTime(24 * 60 * 60 * 1000);
+  await f.main.onClock();
+  assert.equal(f.sessions.size, 1, 'the inactive pin is reaped at 24h while the refreshed pin survives');
   assert.equal([...f.sessions.values()][0].sessionId, a.sessionId);
-  assert.ok(f.calls.some(call => call.operation === 'closeIfIdle' && call.sessionId === b.sessionId));
-  f.setTime(1000000);
-  await f.tools.input({sessionId:a.sessionId,input:'pwd'});
-  f.setTime(1500000);
-  await exitedInteractive(f);
-  f.setTime(2099999);
+  f.setTime(48 * 60 * 60 * 1000);
   await f.main.onClock();
-  assert.equal(f.sessions.size, 1);
-  f.setTime(2100000);
-  await f.main.onClock();
-  assert.equal(f.sessions.size, 0);
+  assert.equal(f.sessions.size, 0, 'the remaining pin is reaped after another full TTL');
+  assert.equal(f.calls.filter(call => call.operation === 'close' && call.sessionId === b.sessionId).length, 1);
+  assert.equal(f.calls.filter(call => call.operation === 'close' && call.sessionId === a.sessionId).length, 1);
 });
 
 /** Keeps a silent running command protected even after many inactivity intervals. */
@@ -587,8 +617,8 @@ test('a silent streaming command stays protected until completion and then close
   assert.equal(f.sessions.size, 0);
 });
 
-/** Ensures a live interactive shell does not retain another exited shell in the same chat. */
-test('an exited interactive session is reclaimed while another shell is running', async () => {
+/** Pinned interactive sessions survive idle sweeps while a command is running on one of them. */
+test('pinned interactive sessions survive idle sweeps while a command is running', async () => {
   const f = managedFixture();
   const first = await exitedInteractive(f);
   const idle = [...f.sessions.values()][0];
@@ -599,20 +629,17 @@ test('an exited interactive session is reclaimed while another shell is running'
   idle.commandRunning = false;
   f.setTime(600000);
   await f.main.onClock();
+  assert.equal(f.sessions.size, 2, 'both pinned sessions survive while one command runs');
+  assert.equal(f.calls.filter(call => call.operation === 'closeIfIdle').length, 0);
+  assert.equal(f.calls.filter(call => call.operation === 'close').length, 0);
+  await f.tools.close({sessionId: first.sessionId});
   assert.equal(f.sessions.size, 1);
-  assert.notEqual([...f.sessions.values()][0].sessionId, first.sessionId);
-  busy.commandRunning = false;
-  await f.tools.get_screen({sessionId:busy.sessionId});
-  f.setTime(1200000);
-  await f.main.onClock();
-  assert.equal(f.sessions.size, 1);
-  f.setTime(1800000);
-  await f.main.onClock();
+  await f.tools.close({sessionId: running.sessionId});
   assert.equal(f.sessions.size, 0);
 });
 
-/** Protects an in-flight interaction and counts idleness from its completion. */
-test('cleanup does not interrupt a pending screen read', async () => {
+/** A pending screen read does not prevent a pinned session from surviving idle sweeps. */
+test('a pending screen read does not interrupt a pinned session', async () => {
   const f = managedFixture();
   const result = await exitedInteractive(f);
   const original = f.context.Tools.System.terminal.screen;
@@ -622,25 +649,23 @@ test('cleanup does not interrupt a pending screen read', async () => {
     await gate;
     return original.call(this,sessionId);
   };
-  f.setTime(500000);
   const reading = f.tools.get_screen({sessionId:result.sessionId});
   await new Promise(resolve => setImmediate(resolve));
-  f.setTime(1100000);
+  f.setTime(600000);
   await f.main.onClock();
-  assert.equal(f.sessions.size, 1);
+  assert.equal(f.sessions.size, 1, 'pinned session survives while a screen read is pending');
   release();
   await reading;
   f.context.Tools.System.terminal.screen = original;
-  f.setTime(1699999);
+  f.setTime(600000);
   await f.main.onClock();
-  assert.equal(f.sessions.size, 1);
-  f.setTime(1700000);
-  await f.main.onClock();
+  assert.equal(f.sessions.size, 1, 'screen activity keeps the pin alive');
+  await f.tools.close({sessionId: result.sessionId});
   assert.equal(f.sessions.size, 0);
 });
 
-/** Reproduces the diagnostic's pending cleanup screen and checks both profiles can still execute. */
-test('a pending idle screen probe cannot block commands in either profile', async () => {
+/** A pending screen read on one pinned session cannot block commands in either profile. */
+test('a pending screen read on one pinned session cannot block commands in either profile', async () => {
   const f = managedFixture();
   const first = await exitedInteractive(f);
   const screen = f.context.Tools.System.terminal.screen;
@@ -650,8 +675,7 @@ test('a pending idle screen probe cannot block commands in either profile', asyn
     if (sessionId === first.sessionId) await gate;
     return screen.call(this, sessionId);
   };
-  f.setTime(600000);
-  const cleanup = f.main.onClock();
+  const reading = f.tools.get_screen({sessionId: first.sessionId});
   await new Promise(setImmediate);
   const completed = [];
   const commands = ['ubuntu_a', 'ubuntu_b'].map(profileId =>
@@ -664,25 +688,25 @@ test('a pending idle screen probe cannot block commands in either profile', asyn
     assert.deepEqual([...completed].sort(), ['ubuntu_a', 'ubuntu_b']);
   } finally {
     release();
-    await Promise.all([cleanup, ...commands]);
+    await Promise.all([reading, ...commands]);
   }
-  assert.ok(![...f.sessions.values()].some(session => session.sessionId === first.sessionId),
-    'New processes do not reuse the idle process observed by this probe');
+  assert.equal(f.sessions.size, 1, 'the pinned session is still tracked');
+  assert.equal([...f.sessions.values()][0].sessionId, first.sessionId);
 });
 
-/** Reproduces a suspended close without letting it hold a different profile's session lease. */
-test('a pending idle close only delays acquisition of its own session family', async () => {
+/** A pending close on one pinned session cannot block commands in either profile. */
+test('a pending close on one pinned session cannot block commands in either profile', async () => {
   const f = managedFixture();
   const first = await exitedInteractive(f);
-  const close = f.context.Tools.System.terminal.closeIfIdle;
+  const originalClose = f.context.Tools.System.terminal.close;
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  f.context.Tools.System.terminal.closeIfIdle = async function(...args) {
-    await gate;
-    return close.apply(this, args);
+  f.context.Tools.System.terminal.close = async function(sessionId) {
+    f.calls.push({operation: 'close', sessionId});
+    if (sessionId === first.sessionId) await gate;
+    return originalClose.call(this, sessionId);
   };
-  f.setTime(600000);
-  const cleanup = f.main.onClock();
+  const closing = f.tools.close({sessionId: first.sessionId});
   await new Promise(setImmediate);
   const completed = [];
   const commands = ['ubuntu_a', 'ubuntu_b'].map(profileId =>
@@ -692,102 +716,83 @@ test('a pending idle close only delays acquisition of its own session family', a
     }));
   try {
     await new Promise(setImmediate);
-    assert.deepEqual([...completed], ['ubuntu_b']);
+    assert.deepEqual([...completed].sort(), ['ubuntu_a', 'ubuntu_b']);
   } finally {
     release();
-    await Promise.all([cleanup, ...commands]);
+    await Promise.all([closing, ...commands]);
   }
   assert.ok(![...f.sessions.values()].some(session => session.sessionId === first.sessionId));
 });
 
-/** Keeps a delayed observation single-flight while allowing another session's reclamation. */
-test('overlapping idle sweeps do not duplicate a pending probe or delay another profile cleanup', async () => {
+/** Overlapping safety sweeps reap independent pins without error and without leaving tracking behind. */
+test('overlapping safety sweeps reap both pinned sessions without duplicating tracking', async () => {
   const f = managedFixture();
   const a = await exitedInteractive(f);
   const b = await exitedInteractive(f, 'ubuntu_b');
-  const screen = f.context.Tools.System.terminal.screen;
-  const probes = [];
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  f.context.Tools.System.terminal.screen = async function(sessionId) {
-    probes.push(sessionId);
-    if (sessionId === a.sessionId) await gate;
-    return screen.call(this, sessionId);
-  };
-  f.setTime(600000);
-  const firstSweep = f.main.onClock();
-  const secondSweep = f.main.onClock();
-  try {
-    await new Promise(setImmediate);
-    assert.equal(probes.filter(id => id === a.sessionId).length, 1);
-    assert.equal(probes.filter(id => id === b.sessionId).length, 1);
-    assert.ok(![...f.sessions.values()].some(session => session.sessionId === b.sessionId));
-  } finally {
-    release();
-    await Promise.all([firstSweep, secondSweep]);
-  }
+  f.setTime(24 * 60 * 60 * 1000);
+  await Promise.all([f.main.onClock(), f.main.onClock()]);
+  assert.equal(f.sessions.size, 0);
+  assert.ok(f.calls.some(call => call.operation === 'close' && call.sessionId === a.sessionId));
+  assert.ok(f.calls.some(call => call.operation === 'close' && call.sessionId === b.sessionId));
 });
 
-/** Invalidates old probes by activity revision even when the session becomes idle again. */
-test('a delayed idle probe cannot close a session used and released since its snapshot', async () => {
+/** Activity before the safety TTL refreshes the pin so the reaper does not reap the session. */
+test('activity before the safety TTL defers reaping; a session idle past TTL is closed by session ID', async () => {
   const f = managedFixture();
   const first = await exitedInteractive(f);
-  const screen = f.context.Tools.System.terminal.screen;
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  f.context.Tools.System.terminal.screen = async function(sessionId) {
-    await gate;
-    return screen.call(this, sessionId);
-  };
+  const sessionId = first.sessionId;
   f.setTime(600000);
-  const cleanup = f.main.onClock();
-  await new Promise(setImmediate);
-  try {
-    await f.tools.input({sessionId:first.sessionId,input:'c',control:'ctrl'});
-    f.setTime(1200000);
-  } finally {
-    release();
-    await cleanup;
-  }
-  assert.equal(f.sessions.size, 1, 'The stale screen must not authorize closing the reused session');
-  f.context.Tools.System.terminal.screen = screen;
   await f.main.onClock();
-  assert.equal(f.sessions.size, 0, 'A fresh probe can reclaim it after the new idle period');
+  assert.equal(f.sessions.size, 1, 'pinned session survives the 10-minute idle sweep');
+  f.setTime(23 * 60 * 60 * 1000 + 59 * 60 * 1000 - 1);
+  await f.main.onClock();
+  assert.equal(f.sessions.size, 1, 'the pin is not stale one millisecond before the TTL');
+  await f.tools.input({sessionId: sessionId, input:'c', control:'ctrl'});
+  f.setTime(24 * 60 * 60 * 1000);
+  await f.main.onClock();
+  assert.equal(f.sessions.size, 1, 'refreshed activity defers reaping past the original TTL');
+  f.setTime(48 * 60 * 60 * 1000);
+  await f.main.onClock();
+  assert.equal(f.sessions.size, 0, 'a session idle past the TTL is reaped by session ID');
+  assert.equal(f.calls.filter(call => call.operation === 'close' && call.sessionId === sessionId).length, 1);
 });
 
-/** Releases the close barrier even when the Host rejects closing the session. */
-test('a failed idle close releases waiting acquisition and preserves the original error', async () => {
+/** A failed close of a pinned session keeps the pin and is retried on later sweeps. */
+test('a failed pinned-session close keeps the pin and is retried on later sweeps', async () => {
   const f = managedFixture();
   const first = await exitedInteractive(f);
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  f.context.Tools.System.terminal.closeIfIdle = async function() {
-    await gate;
-    throw new Error('Host refused close');
+  const sessionId = first.sessionId;
+  const reaper = 24 * 60 * 60 * 1000;
+  let failClose = true;
+  let closeInvocations = 0;
+  f.context.Tools.System.terminal.close = async function(id) {
+    closeInvocations++;
+    f.calls.push({operation: 'close', sessionId: id});
+    if (id === sessionId && failClose) throw new Error('Host refused close');
+    for (const [key, s] of f.sessions) {
+      if (s.sessionId === id) { f.sessions.delete(key); return {sessionId: id, success: true, message: 'Session closed'}; }
+    }
+    throw new Error(`Terminal session not found: ${id}`);
   };
-  f.setTime(600000);
-  const cleanup = f.main.onClock();
-  await new Promise(setImmediate);
-  const command = exitedInteractive(f);
-  release();
-  await cleanup;
-  assert.notEqual((await command).sessionId, first.sessionId);
+  f.setTime(reaper);
+  await f.main.onClock();
+  assert.equal(f.sessions.size, 1, 'a failed close retains the pin and the session');
   assert.match(f.errors[0][0], /Host refused close/);
-  f.context.Tools.System.terminal.closeIfIdle = async function() {
-    throw new Error('Host refused close');
-  };
-  f.setTime(1200000);
   await f.main.onClock();
-  assert.equal(f.errors.length, 2, 'Each of the two distinct sessions reports its own close failure once');
-  f.setTime(1800000);
+  assert.equal(f.sessions.size, 1, 'the stale pin is retried on the next sweep');
+  assert.equal(f.errors.length, 2, 'each failed sweep logs the close failure');
+  failClose = false;
   await f.main.onClock();
-  assert.equal(f.errors.length, 2, 'Repeated failures on the same sessions are not logged again');
+  assert.equal(f.sessions.size, 0, 'the retried close releases the pin and the session');
+  assert.equal(closeInvocations, 3, 'the pin close is attempted once per sweep until it succeeds');
+  assert.equal(f.calls.filter(call => call.operation === 'close' && call.sessionId === sessionId).length, 3);
 });
 
-/** Checks independent Host activity for a persistent interactive shell. */
-test('a live interactive shell is not closed and restarts idleness when it exits', async () => {
+/** A live pinned interactive shell is not closed at ten minutes or after it exits. */
+test('a live pinned interactive shell is not closed at ten minutes or after exit', async () => {
   const f = managedFixture();
-  await exitedInteractive(f);
+  const result = await exitedInteractive(f);
+  const sessionId = result.sessionId;
   const session = [...f.sessions.values()][0];
   session.commandRunning = true;
   f.setTime(600000);
@@ -796,22 +801,29 @@ test('a live interactive shell is not closed and restarts idleness when it exits
   session.commandRunning = false;
   f.setTime(1200000);
   await f.main.onClock();
-  assert.equal(f.sessions.size, 1);
+  assert.equal(f.sessions.size, 1, 'an exited pinned session survives idle sweeps');
   f.setTime(1800000);
   await f.main.onClock();
+  assert.equal(f.sessions.size, 1);
+  assert.equal(f.calls.filter(call => call.operation === 'closeIfIdle').length, 0);
+  await f.tools.close({sessionId});
   assert.equal(f.sessions.size, 0);
 });
 
-/** Keeps conditional-close rejection visible without escalating to an unconditional close. */
-test('a command starting between observation and close is preserved', async () => {
+/** A pinned session running a command is preserved by idle sweeps and closed only explicitly. */
+test('a pinned session with a running command is preserved by idle sweeps', async () => {
   const f = managedFixture();
   await exitedInteractive(f);
-  f.context.Tools.System.terminal.closeIfIdle = async () => { throw new Error('Command in progress'); };
+  const session = [...f.sessions.values()][0];
+  session.commandRunning = true;
   f.setTime(600000);
   await f.main.onClock();
-  assert.equal(f.sessions.size, 1);
-  assert.equal(f.calls.some(call => call.operation === 'close'), false);
-  assert.match(f.errors[0][0], /Command in progress/);
+  assert.equal(f.sessions.size, 1, 'a running command on a pinned session is preserved');
+  assert.equal(f.calls.filter(call => call.operation === 'closeIfIdle').length, 0);
+  assert.equal(f.calls.filter(call => call.operation === 'close').length, 0);
+  assert.equal(f.errors.length, 0);
+  await f.tools.close({sessionId: session.sessionId});
+  assert.equal(f.sessions.size, 0);
 });
 
 /** Ensures plugin ownership excludes terminals created directly in the workspace. */

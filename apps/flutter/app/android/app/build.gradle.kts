@@ -148,7 +148,13 @@ val operitModuleAndroid = layout.projectDirectory.dir("../../../../android-modul
 android {
     namespace = "app.operit"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // Allow CI/operators to pin a specific NDK (e.g. the r28.2.13676358 NDK that
+    // matches the published V8 prebuilt). Falls back to flutter.ndkVersion so
+    // local development is unchanged when ANDROID_NDK_VERSION is unset.
+    ndkVersion = System.getenv("ANDROID_NDK_VERSION")
+        ?: System.getenv("ANDROID_NDK")
+        ?: project.findProperty("androidNdkVersion")?.toString()
+        ?: flutter.ndkVersion
     buildFeatures { buildConfig = true; aidl = true }
     sourceSets.getByName("main").aidl.srcDir("../../../../../tools/apps/builtin/android-accessibility/contract/src/main/aidl")
     sourceSets.getByName("main").aidl.srcDir("../../../../../tools/apps/builtin/android-ui-server/contract/src/main/aidl")

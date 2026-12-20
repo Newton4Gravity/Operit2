@@ -41,25 +41,30 @@ Both modes use the same Host PTY implementation.
 ## Idle cleanup
 
 One-shot command sessions close at the end of their invocation, without waiting
-for an idle deadline. Persistent interactive sessions remain registered with the
-plugin's platform-neutral Host interval of one minute. An exited interactive
-session becomes eligible for automatic close after **10 minutes** without plugin
-activity. Actual close occurs on the next delivered clock event; hosts that
-suspend event delivery perform cleanup after delivery resumes.
+for an idle deadline. Persistent interactive sessions are pinned to their chat
+and are not reclaimed by the ordinary idle sweeper: input, screen reads and
+leases refresh the pin, so a live shell stays open across idle periods.
 
-- Running processes remain protected, including silent commands and commands
-  awaiting input. An interactive process newly observed as finished receives a
-  fresh idle period.
-- A command stream holds its session lease through completion or failure.
-  Screen reads and input refresh that session's deadline and hold its lease
-  during the call. `package_wait` reads execution records without extending
-  terminal activity.
-- A live interactive shell remains protected until explicit close or shell exit.
-  It cannot be declared idle merely because an editor or REPL is silent.
-- Cleanup checks record identity, revision, leases and Host running state, then
-  calls atomic `closeIfIdle` with the exact profile-scoped session family.
-- Manual workspace terminals and other plugins' sessions are excluded. Direct
-  workspace interaction does not update this plugin's activity records.
+A pin is reaped only by the 24h activity-refreshed safety reaper (the plugin's
+one-minute interval). Before clearing local state, the reaper closes the Host
+PTY; if that close fails, it keeps the pin/session and retries in about five
+minutes. There is no chat-end event in the current SDK, so cleanup is not
+chat-triggered; explicit close is the normal path. The 24h clock is
+activity-based, not chat-age-based.
+
+Unpinned/idle sessions (and sessions without an active pin) use the 10-minute
+idle deadline. Running processes remain protected, including silent commands
+and commands awaiting input; an interactive process newly observed as finished
+receives a fresh idle period. A command stream holds its session lease through
+completion or failure. Screen reads and input refresh that session's deadline
+and hold its lease during the call. `package_wait` reads execution records
+without extending terminal activity.
+
+Cleanup checks record identity, revision, leases and Host running state, then
+calls atomic `closeIfIdle` with the exact profile-scoped session family for
+unpinned idle sessions. Pin cleanup instead closes by session ID before clearing
+the pin. Manual workspace terminals and other plugins' sessions are excluded.
+Direct workspace interaction does not update this plugin's activity records.
 
 The main runtime updates lease records synchronously. Idle probes run
 independently; a pending probe cannot block commands in another session. Once a
@@ -77,6 +82,7 @@ Run from the repository root:
 
 ```sh
 node --test tools/tests/super_admin_terminal_routing.test.mjs tools/tests/terminal_streaming.test.mjs
+node --test plugins/packages/buildin/super_admin/tests/sessions.test.ts
 node .ci-tools/typescript/node_modules/typescript/bin/tsc --noEmit -p plugins/packages/buildin/super_admin/tsconfig.json
 ```
 

@@ -176,8 +176,8 @@ type PersistedTerminalOutput = {
                 "icon": "terminal"
             },
             "description": {
-                "zh": "打开持久 Shell，保留变量、cd 和前台程序。用 input 输入，get_screen 读屏，无单条命令退出码，用完须 close。",
-                "en": "Open a persistent shell retaining variables, cd and foreground jobs. Use input and get_screen. No per-command exit status. Call close when done."
+                "zh": "打开持久 Shell，保留变量、cd 和前台程序。会话在当前聊天期间保持打开，空闲不会自动关闭；用 input 输入，get_screen 读屏，无单条命令退出码，用完须 close，或由长时间闲置/崩溃的安全清理回收。",
+                "en": "Open a persistent shell retaining variables, cd and foreground jobs. The session stays open for the current chat and is not reclaimed while idle. Use input and get_screen. No per-command exit status. Call close when done; the session is reclaimed by close or the safety reaper after long idle/crash. The current SDK has no chat-end event, so cleanup is not chat-triggered."
             },
             "parameters": [
                 { "name": "cwd", "type": "string", "required": false, "description": { "zh": "工作区相对路径或节点://目录，默认 .。进入后 . 随 cd 改变。", "en": "Workspace-relative path or node://folder (default .). In this shell, . follows cd." } },
@@ -298,6 +298,13 @@ type PersistedTerminalOutput = {
 const superAdmin = (function () {
     const MAX_INLINE_TERMINAL_OUTPUT_CHARS = 12000;
 
+    /** Returns the owning chat or fails closed instead of operating without an ownership context. */
+    function requireChatId(): string {
+        const owner = getChatId();
+        if (!owner) throw new Error("Terminal tools require an active chat context");
+        return owner;
+    }
+
     /**
      * Saves oversized terminal output to a temporary file and returns its summary.
      */
@@ -349,13 +356,14 @@ const superAdmin = (function () {
         function emitChunk(chunk: string): void {
             if (chunk) sendIntermediateResult(chunk);
         }
+        const chatId = requireChatId();
         try {
             if (!params.command) {
                 throw new Error("命令不能为空");
             }
             const command = params.command;
             const { profileId, sessionName, sessionFamily } = await selectProfile(params.profileId);
-            await manageSessions({ action: "acquire_family", sessionName: sessionFamily });
+            await manageSessions({ action: "acquire_family", sessionName: sessionFamily, chatId });
             acquiredFamily = sessionFamily;
             console.log(`执行终端命令: ${command}`);
             for await (const event of Tools.System.terminal.runStream({
@@ -373,9 +381,9 @@ const superAdmin = (function () {
                     continue;
                 }
                 if (event.type === "start") {
-                    await manageSessions({ action: "track", sessionId: event.sessionId, sessionName: sessionFamily });
+                    await manageSessions({ action: "track", sessionId: event.sessionId, sessionName: sessionFamily, chatId });
                     activeSession = event.sessionId;
-                    await manageSessions({ action: "release_family", sessionName: sessionFamily });
+                    await manageSessions({ action: "release_family", sessionName: sessionFamily, chatId });
                     acquiredFamily = undefined;
                 }
                 sendIntermediateResult({ sessionId: event.sessionId });
@@ -389,14 +397,24 @@ const superAdmin = (function () {
         }
         finally {
             emitChunk(progress.finish());
-            try {
-                if (activeSession !== undefined) {
+            // Cleanup is best-effort: a failed close must not mask the command result or the original error.
+            // close() releases the active session lease exactly once; only the family lease is separate here.
+            if (activeSession !== undefined) {
+                try {
                     const result = await close({ sessionId: activeSession });
-                    if (!result.success) throw new Error(result.message);
+                    if (!result.success) {
+                        console.log(`[terminal] Cleanup close reported failure for ${activeSession}`);
+                    }
+                } catch (closeError) {
+                    console.error(`[terminal] Cleanup close failed for ${activeSession}: ${String(closeError)}`);
                 }
-            } finally {
-                if (activeSession !== undefined) await manageSessions({ action: "release_session", sessionId: activeSession });
-                if (acquiredFamily !== undefined) await manageSessions({ action: "release_family", sessionName: acquiredFamily });
+            }
+            if (acquiredFamily !== undefined) {
+                try {
+                    await manageSessions({ action: "release_family", sessionName: acquiredFamily, chatId });
+                } catch (releaseError) {
+                    console.error(`[terminal] Cleanup release_family failed for ${acquiredFamily}: ${String(releaseError)}`);
+                }
             }
         }
     }
@@ -408,13 +426,32 @@ const superAdmin = (function () {
 
     /** Closes the specified terminal session through the host terminal API. */
     async function close(params: TerminalSessionParams) {
-        await manageSessions({ action: "acquire_session", sessionId: params.sessionId });
+        const chatId = requireChatId();
+        await manageSessions({ action: "acquire_session", sessionId: params.sessionId, chatId });
+        let released = false;
         try {
             const result = await Tools.System.terminal.close(params.sessionId);
-            if (result.success) await manageSessions({ action: "forget", sessionId: params.sessionId });
+            if (result.success) {
+                // Release the lease before forgetting so cleanup never touches a deleted session.
+                await manageSessions({ action: "release_session", sessionId: params.sessionId, chatId });
+                released = true;
+                await manageSessions({ action: "release_pin", sessionId: params.sessionId, chatId });
+                await manageSessions({ action: "forget", sessionId: params.sessionId, chatId });
+            } else {
+                // Keep the tracked/pinned session for a retry, but return the lease.
+                await manageSessions({ action: "release_session", sessionId: params.sessionId, chatId });
+                released = true;
+            }
             return result;
-        } finally {
-            await manageSessions({ action: "release_session", sessionId: params.sessionId });
+        } catch (error) {
+            if (!released) {
+                try {
+                    await manageSessions({ action: "release_session", sessionId: params.sessionId, chatId });
+                } catch (releaseError) {
+                    console.error(`[close] Failed to release lease for ${params.sessionId}: ${String(releaseError)}`);
+                }
+            }
+            throw error;
         }
     }
     /**
@@ -422,7 +459,8 @@ const superAdmin = (function () {
      * @param sessionId - Target session ID.
      */
     async function get_screen(params: TerminalSessionParams) {
-        await manageSessions({ action: "acquire_session", sessionId: params.sessionId });
+        const chatId = requireChatId();
+        await manageSessions({ action: "acquire_session", sessionId: params.sessionId, chatId });
         try {
             const sessionId = params.sessionId;
             const result = await Tools.System.terminal.screen(sessionId);
@@ -441,7 +479,7 @@ const superAdmin = (function () {
             throw error;
         }
         finally {
-            await manageSessions({ action: "release_session", sessionId: params.sessionId });
+            await manageSessions({ action: "release_session", sessionId: params.sessionId, chatId });
         }
     }
     /**
@@ -451,7 +489,8 @@ const superAdmin = (function () {
      * @param control - Control key.
      */
     async function input(params: TerminalInputParams) {
-        await manageSessions({ action: "acquire_session", sessionId: params.sessionId });
+        const chatId = requireChatId();
+        await manageSessions({ action: "acquire_session", sessionId: params.sessionId, chatId });
         try {
             if (params.input === undefined && params.control === undefined) {
                 throw new Error("input和control至少需要提供一个");
@@ -474,21 +513,42 @@ const superAdmin = (function () {
             throw error;
         }
         finally {
-            await manageSessions({ action: "release_session", sessionId: params.sessionId });
+            await manageSessions({ action: "release_session", sessionId: params.sessionId, chatId });
         }
     }
-    /** Opens a persistent interactive shell; its process remains available until explicit close. */
+    /** Opens a persistent interactive shell; it stays open until explicit close or the safety reaper. */
     async function terminal_open(params: Pick<TerminalParams, "profileId" | "cwd">) {
+        const chatId = requireChatId();
         const { profileId, sessionName, sessionFamily } = await selectProfile(params.profileId);
         const session = await Tools.System.terminal.open({
             sessionName,
             profileId,
             ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
         });
-        await manageSessions({ action: "track", sessionId: session.sessionId, sessionName: sessionFamily });
-        await manageSessions({ action: "release_session", sessionId: session.sessionId });
+        try {
+            await manageSessions({ action: "track", sessionId: session.sessionId, sessionName: sessionFamily, chatId });
+            if (!chatId) throw new Error("Cannot open an interactive terminal without a chat context");
+            await manageSessions({ action: "acquire_pin", sessionId: session.sessionId, chatId });
+        } catch (error) {
+            let cleanupError: unknown;
+            try {
+                await manageSessions({ action: "forget", sessionId: session.sessionId, chatId });
+            } catch (forgetError) {
+                cleanupError = forgetError;
+            }
+            try {
+                await Tools.System.terminal.close(session.sessionId);
+            } catch (closeError) {
+                cleanupError ??= closeError;
+            }
+            if (cleanupError) {
+                console.error(`[terminal_open] Failed to clean up ${session.sessionId}: ${String(cleanupError)}`);
+            }
+            throw error;
+        }
+        await manageSessions({ action: "release_session", sessionId: session.sessionId, chatId });
         return { ...session, context_preserved: true, mode: "interactive",
-            message: "交互终端已打开。input 发送文本或按键，get_screen 读屏；用 close 显式关闭。交互输入不提供单条命令退出码。" };
+            message: "交互终端已打开。input 发送文本或按键，get_screen 读屏；用 close 显式关闭。会话在显式 close 或长时间闲置/崩溃的安全清理后回收，正常聊天期间不会因空闲自动关闭。交互输入不提供单条命令退出码。" };
     }
 
     return {

@@ -7,7 +7,8 @@ This directory prepares the Android phone runtime binaries:
 - talloc 2.4.3 for PRoot
 - Bash 5.3 source archive
 - Android NDK r29-beta4 for WSL builds
-- Alpine 3.23.8 minirootfs with bash, python3, Node.js 24, npm, uv, pnpm, and ca-certificates
+- Alpine 3.23.8 minirootfs with bash, python3, Node.js 24, npm, uv, pnpm,
+  ca-certificates, git, curl, and ripgrep
 
 Build instructions are in [BUILDING.md](BUILDING.md).
 
@@ -15,6 +16,12 @@ The packaged rootfs includes `/etc/resolv.conf` with `nameserver 223.5.5.5`
 so freshly installed PRoot environments can resolve domains for terminal commands
 and MCP processes. This configuration is generated with the rootfs; no migration
 is applied to existing environments.
+
+The rootfs is aarch64 (`arm64-v8a`), but the builder requires an x86_64
+Linux/WSL host. ARM/aarch64 hosts are not supported yet; the build fails fast
+with a clear error instead of downloading the wrong host tools. The build also
+verifies the installed APK database and fails if any required package (including
+`git`, `curl`, `ripgrep`, and Node.js 24) is missing.
 
 The Android Host starts PRoot with `--link2symlink` for both terminal sessions
 and managed processes, including profiles with a custom rootfs. This enables

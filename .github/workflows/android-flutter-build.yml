@@ -100,6 +100,39 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Install pinned Android SDK packages
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (-not $sdk) { throw "Android SDK not found; set ANDROID_HOME/ANDROID_SDK_ROOT." }
+          $sdkmanager = Join-Path $sdk "cmdline-tools\latest\bin\sdkmanager.bat"
+          if (-not (Test-Path $sdkmanager)) {
+            $found = Get-ChildItem -Path $sdk -Filter sdkmanager.bat -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $sdkmanager = $found.FullName }
+          }
+          if (Test-Path $sdkmanager) {
+            "y" * 100 | & $sdkmanager --licenses | Out-Null
+            & $sdkmanager --install "cmake;3.22.1" "ndk;28.2.13676358"
+          } else {
+            Write-Host "sdkmanager not found under $sdk; the verify step will report the missing pinned packages."
+          }
+
+      - name: Verify and export the pinned Android toolchain
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          $cmake = Join-Path $sdk "cmake\3.22.1\bin\cmake.exe"
+          $ndk = Join-Path $sdk "ndk\28.2.13676358"
+          $clang = Join-Path $ndk "toolchains\llvm\prebuilt\windows-x86_64\bin\clang.exe"
+          if (-not (Test-Path $cmake)) { throw "CMake 3.22.1 not found at $cmake. Install with: sdkmanager 'cmake;3.22.1'" }
+          if (-not (Test-Path $clang)) { throw "NDK 28.2.13676358 not found at $ndk. Install with: sdkmanager 'ndk;28.2.13676358'" }
+          "ANDROID_NDK_VERSION=28.2.13676358" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ANDROID_NDK_HOME=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPERIT_ANDROID_V8_NDK=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using CMake 3.22.1 and NDK 28.2.13676358 for the app/V8 build."
+
       - name: Install FVM
         shell: pwsh
         run: |
@@ -166,7 +199,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tools/release/work/android-v8
-          key: ${{ runner.os }}-${{ runner.arch }}-android-v8-${{ hashFiles('tools/build_scripts/prepare_android_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-android-v8-${{ hashFiles('tools/build_scripts/prepare_android_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}-ndk28.2.13676358-api24
 
       - name: Build and package Android app
         shell: pwsh
