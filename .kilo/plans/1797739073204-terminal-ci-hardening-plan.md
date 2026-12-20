@@ -2,7 +2,7 @@
 
 ## Context
 
-- Repository: Operit2 (`Newton4Gravity/Operit2`) at `5ef8a4e19`, clean tree.
+- Repository: Operit2 (`Newton4Gravity/Operit2`) at `5ef8a4e19`; this plan and the working tree contain the hardening changes described below.
 - Issues identified:
   1. CI has effectively no test gate; Android builds are manual; the terminal regression test is not wired in.
   2. The default Android proot/Alpine rootfs lacks `git`, `curl`, and `ripgrep` (and other common tools).
@@ -15,7 +15,7 @@
 
 ## Decisions
 
-1. **Pin interactive sessions.** `terminal_open` acquires a pin/lease for `(chatId, sessionId)`. Register a chat lifecycle hook to release pins for that chat on end/destroy events (the SDK exposes chat lifecycle hooks; confirm event names during implementation). Keep a safety reaper with a generous, activity-refreshed TTL for orphaned leases from crashes. One-shot `terminal` keeps its current close-on-completion behavior. Update the tool description to say the session stays open while the chat/session is active and is reclaimed on close/chat end or the safety reaper. Chosen over retaining the 10-minute reclaim because it matches the documented behavior and avoids a silent user-facing regression.
+1. **Pin interactive sessions; no chat-end event exists.** `terminal_open` acquires a pin/lease for `(chatId, sessionId)` and the SDK has only `before_create`/`before_history_truncate` (the latter fires only on destructive rollback/edit-resend, not chat end/deletion). Do not hook chat end. Instead, keep the pin, refresh it on any lease activity (`input`/`get_screen`/`close`), and use a 24h activity-refreshed safety reaper that closes the host PTY and clears local state; failed closes retry every 5 minutes and retain state. One-shot `terminal` keeps its close-on-completion behavior. Update descriptions to say explicit close or safety reaper after long idle/crash; cleanup is not chat-triggered. This matches the documented persistence without a silent 10-minute reclaim.
 
 2. **CI gate.** Add a PR/push workflow with a fast, targeted blocking job (terminal/super_admin JS tests, terminal-host Rust tests, relevant Flutter tests) and a non-blocking nightly/weekly full job (all JS, Rust, Dart, Python tests). Add the terminal regression test to the blocking job. Run the Android build on PRs with caching, required for Android-facing paths after stabilization; start non-blocking if it proves flaky/slow.
 
@@ -34,10 +34,10 @@
 ## Tasks (ordered)
 
 1. **Terminal lifecycle, ownership, cleanup (plugin)**
-   - `sessions.ts`: add pins/leases keyed by `(chatId, sessionId)`, `ownerChatId`, acquire/release/forget, idempotent close, and a safety reaper.
-   - `main.ts`: register the chat lifecycle hook to release pins on chat end/destroy; retain the interval sweeper for non-pinned/idle cleanup.
-   - `tools.ts`: `terminal_open` acquires a pin; `terminal`/`input`/`get_screen`/`close` validate ownership; make `terminal()` cleanup best-effort; update descriptions.
-   - Tests: pin survives >10 min idle; chat-end releases; cross-chat access denied; unknown ID denied; close failure does not mask success/error; concurrent/idempotent close; existing terminal tests still pass.
+   - `sessions.ts`: add pins/leases keyed by `(chatId, sessionId)`, `ownerChatId`, acquire/release/forget, a single-release close path, activity-refreshed pins, and a safety reaper that closes the host PTY before clearing state (with retry/backoff on close failure).
+   - `main.ts`: do not register a chat lifecycle hook (no chat-end event); retain the interval sweeper for unpinned/idle cleanup and the reaper for stale pins.
+   - `tools.ts`: `terminal_open` acquires a pin and cleans up the host session if tracking/pinning fails; `terminal`/`input`/`get_screen`/`close` validate ownership; `terminal()` cleanup is best-effort and `close()` releases the lease exactly once; update descriptions.
+   - Tests: pin survives >10 min idle; stale pin is host-closed and cleared; failed close retries and retains state; activity refreshes the pin; cross-chat/unknown IDs denied; successful `close()` does not throw; close failure after success/error does not mask the result; existing terminal tests still pass.
    - Audit callers before enforcing ownership; adjust only if a legitimate cross-chat caller exists.
 
 2. **Rootfs packages and smoke**
@@ -65,7 +65,7 @@
 
 ## Failure modes and mitigations
 
-- **Pin/lease leak after crash:** chat lifecycle hook plus activity-refreshed safety reaper; logs; bounded TTL.
+- **Pin/lease leak after crash:** activity-refreshed safety reaper closes the host PTY before clearing local state; failed closes retry every 5 minutes and retain state. There is no chat-end event, so cleanup is not chat-triggered; docs state this explicitly.
 - **Ownership breaks a legitimate caller:** audit callers first; clear errors; explicit override only if needed; same-chat flows unaffected.
 - **Chat lifecycle event names/coverage differ:** verify in implementation; reaper fallback; do not rely solely on the hook.
 - **Cleanup still leaks if close fails:** sweeper/reaper cleans up later; log the failure; do not mask the primary result/error.
@@ -86,11 +86,33 @@
 
 ## Validation
 
-- New/updated unit/integration tests locally and in CI.
-- Rootfs build smoke: `git --version`, `ripgrep --version`, `curl --version`, Node 24 verification; asset hash/size.
-- Android build on a clean/cached runner with pinned toolchain; V8 build/link; APK asset/signature checks.
-- Manual scenarios: `terminal_open` idle >10 min remains open; chat end releases pins; cross-chat access denied; unknown session ID denied; simulated close failure after success/error; one-shot success/error paths unaffected.
+- New/updated unit/integration tests locally and in CI: `node --test tools/tests/super_admin_sdk_requests.test.mjs tools/tests/terminal_streaming.test.mjs`, `node --test plugins/packages/buildin/super_admin/tests/sessions.test.ts`, focused `cargo test`, and the rootfs smoke test.
+- Rootfs build smoke: `git --version`, `ripgrep --version`, `curl --version`, Node 24 verification; asset hash/size. The build script now verifies the installed APK database and the produced archive paths; a full build was not run in this sandbox.
+- Android build on a clean/cached runner with pinned CMake 3.22.1 and NDK 28.2.13676358; V8 build/link; APK asset/signature checks. The workflow/gradle changes were not built in this sandbox.
+- Manual scenarios: `terminal_open` idle >10 min remains open; stale pin is host-closed and cleared; activity refreshes the pin; failed close retries and retains state; cross-chat access denied; unknown session ID denied; successful `close()` returns success without the double-release throw; simulated cleanup close failure after success/error leaves the command result intact; one-shot success/error paths unaffected.
 - Relevant `node --test`, `cargo test` (terminal host), `flutter test`, and `check_build_environment.py` pass.
+
+## Status (after implementation pass)
+
+Applied:
+- CI: `test-gate.yml` (blocking terminal/plugin/Rust/Python checks) and `test-full.yml` (non-blocking nightly).
+- Rootfs: `git`/`curl`/`ripgrep` packages, installed-database and archive verification, x86_64 fail-fast, README update.
+- Terminal plugin: single-release `close()`, activity-refreshed pins, reaper that closes the host PTY before clearing state with retry/backoff, ownership-safe `track`, `terminal_open` cleanup, no chat-end hook (none exists), and truthful descriptions.
+- Android: app `ndkVersion` env override; workflow installs/verifies CMake 3.22.1 and NDK 28.2.13676358, exports the toolchain paths, and includes them in the V8 cache key. Runtime job remains on r29 beta4.
+
+Verified:
+- Plugin lifecycle tests: 10/10 pass.
+- JS SDK/streaming suites: 13/13 pass (11/11 streaming) with cargo/gcc/TypeScript installed in the verification sandbox.
+- Routing suite updated to the pinned/24h semantics and best-effort cleanup: 32/32 pass; plugin typecheck clean; combined super_admin suites 23/23.
+- The successful `terminal_open` -> `close` path returns success and clears session/stream refs; internal cleanup is guarded.
+- Rootfs build script passes `bash -n`; the three workflows parse with `yaml@2` and the new steps are structurally under the correct jobs.
+- The super_admin README idle-cleanup section was updated to the pinned/24h reaper behavior.
+
+Not verified / remaining:
+- Full rootfs build and Android APK build were not executed here; the manual/CI runners must validate them.
+- Double-close on an already-closed session now returns a clear "not tracked" error (plugin-internal cleanup is guarded); if idempotent close is desired, add an explicit no-op/success path for already-closed IDs (follow-up).
+- `selectProfile` silent fallback for unknown IDs remains unchanged (low priority; product decision).
+- Android workflow remains manual; PR triggering/secrets policy was not changed.
 
 ## Out of scope / open
 
