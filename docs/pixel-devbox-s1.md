@@ -27,16 +27,15 @@ musegadget, Shizuku commands, or an APK toolchain yet.
   `RuntimeMethodChannelRouter` (kept out of the large
   `AndroidPlatformChannel` to keep the S1 diff compile-safe).
 - Dart: `DevBoxChannel` wrapper and `DevBoxSettingsPanel` (toggle, status,
-  restart count, log tail, refresh). **Panel wiring into
-  `WorkspaceSettingsPanel` is deferred**: that file is ~29 KB and whole-file
-  replacement through the connector risked corrupting unrelated settings
-  code, so S1 ships the panel unwired rather than breaking the build. Wire
-  it after `TerminalProfilesSettings` in a follow-up with a normal checkout.
+  restart count, log tail, refresh), wired into `WorkspaceSettingsPanel`
+  immediately after `TerminalProfilesSettings`.
 
-## Acceptance test (Pixel, after panel wiring)
+## Acceptance test (Pixel)
 
-1. Install the CI-built APK (see below) without uninstalling first; confirm
-   update-in-place works with the installed signing key.
+1. Install the CI-built debug APK (see below). It is `app.operit.debug`
+   with default debug signing, so it installs alongside the existing
+   Operit instead of updating it in place; no uninstall or signing-key
+   match is needed.
 2. Open Workspace settings, turn on **Keep Dev Box running**. Status shows
    child running; log tail gains `devbox-heartbeat` lines.
 3. Swipe Operit away from Recents; wait a minute; reopen. Child still
@@ -46,9 +45,6 @@ musegadget, Shizuku commands, or an APK toolchain yet.
    toggling (boot receiver + persisted desired-running).
 6. Turn the toggle off. Child stops, core runtime keeps working, and a
    reboot does not restart Dev Box.
-
-Until the panel is wired, the channel methods can be exercised from Dart
-via `DevBoxChannel` in a debug build.
 
 ## Known limits
 
@@ -60,8 +56,15 @@ via `DevBoxChannel` in a debug build.
 
 ## CI
 
-Builds run on GitHub Actions only. The Android workflow is
-`workflow_dispatch`-only and requires the release signing secrets to be
-configured in the fork; dispatch it manually for this branch and download
-the APK artifact. Do not merge from CI; merge remains the owner's per-PR
-decision.
+Builds run on GitHub Actions only. The S1 build route is the **Android
+Debug Build** workflow (`.github/workflows/android-debug-build.yml`): it
+triggers on pull requests to `main` (and manual dispatch), builds the
+debug APK (`app.operit.debug`, default debug signing, no release secrets)
+via `build_flutter_android.py --debug --skip-signing`, and uploads it as
+the `operit2-android-debug-<sha>` artifact. The debug APK installs
+alongside the existing Operit, so acceptance testing never touches the
+installed app or its data.
+
+The release workflow (`android-flutter-build.yml`) is disabled on this
+fork and requires release signing secrets; it is not the S1 route. Do not
+merge from CI; merge remains the owner's per-PR decision.

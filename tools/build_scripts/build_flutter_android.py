@@ -89,6 +89,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--enforce-lockfile", action="store_true")
     parser.add_argument("--skip-proxy-generation", action="store_true")
     parser.add_argument("--skip-signing", action="store_true")
+    parser.add_argument("--debug", action="store_true", help="Build the debug APK (app.operit.debug, default debug signing, no release secrets)")
     parser.add_argument(
         "--impeller-backend",
         choices=["vulkan", "opengles"],
@@ -158,8 +159,11 @@ def verify_android_release_signatures(apk_path: Path, expected_signer: str) -> N
 
 
 # Publishes the APK with the shared full release version in its filename.
-def publish_android_apk(apk_path: Path, dist_dir: Path) -> Path:
-    destination = dist_dir / release_asset_name("app", "android", "arm64-v8a", "apk")
+def publish_android_apk(apk_path: Path, dist_dir: Path, debug: bool = False) -> Path:
+    if debug:
+        destination = dist_dir / "operit2-app-android-arm64-v8a-debug.apk"
+    else:
+        destination = dist_dir / release_asset_name("app", "android", "arm64-v8a", "apk")
     copy_required_file(apk_path, destination)
     print(f"Android APK: {destination}", flush=True)
     return destination
@@ -170,7 +174,7 @@ def main() -> int:
     args = parse_args()
     apply_app_build_options(args)
     prepare_plugin_assets(flutter_assets=True)
-    expected_signer = None if args.skip_signing else ensure_android_signing()
+    expected_signer = None if (args.skip_signing or args.debug) else ensure_android_signing()
     flutter = flutter_command()
     configure_android_flutter_sdk(flutter)
     require_command("cargo")
@@ -181,11 +185,12 @@ def main() -> int:
     # for release mode, dropping dev-only plugins (integration_test) that
     # `flutter pub get` leaves in. Gradle excludes dev-dependency modules from release
     # builds, so a registrant written by pub get alone cannot resolve those classes.
+    mode = "debug" if args.debug else "release"
     command = [
         flutter,
         "build",
         "apk",
-        "--release",
+        f"--{mode}",
         "--split-per-abi",
         "--target-platform",
         "android-arm64",
@@ -204,12 +209,12 @@ def main() -> int:
     run(command, cwd=FLUTTER_APP_DIR, env=build_env)
 
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
-    apk_path = apk_dir / "app-arm64-v8a-release.apk"
+    apk_path = apk_dir / f"app-arm64-v8a-{mode}.apk"
     verify_android_runtime_assets(apk_path, "arm64-v8a")
     verify_apk(apk_path)
     if expected_signer is not None:
         verify_android_release_signatures(apk_path, expected_signer)
-    publish_android_apk(apk_path, args.dist_dir)
+    publish_android_apk(apk_path, args.dist_dir, debug=args.debug)
     return 0
 
 
