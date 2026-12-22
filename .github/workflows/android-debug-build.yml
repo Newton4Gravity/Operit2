@@ -139,7 +139,7 @@ jobs:
             throw "Android bindgen libclang was not prepared at $libclang"
           }
 
-- name: Cache Emscripten SDK
+      - name: Cache Emscripten SDK
         uses: actions/cache@v4
         with:
           path: .ci-tools/emsdk
