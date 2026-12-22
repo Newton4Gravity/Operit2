@@ -139,6 +139,37 @@ jobs:
             throw "Android bindgen libclang was not prepared at $libclang"
           }
 
+- name: Cache Emscripten SDK
+        uses: actions/cache@v4
+        with:
+          path: .ci-tools/emsdk
+          key: ${{ runner.os }}-${{ runner.arch }}-emsdk-4.0.10
+
+      - name: Install Emscripten
+        shell: pwsh
+        run: |
+          if (-not (Test-Path .ci-tools/emsdk/upstream/emscripten/em++.py)) {
+            if (Test-Path .ci-tools/emsdk) {
+              Remove-Item -Recurse -Force .ci-tools/emsdk
+            }
+            git clone --depth 1 https://github.com/emscripten-core/emsdk.git .ci-tools/emsdk
+            if ($LASTEXITCODE -ne 0) { throw "emsdk clone failed" }
+            .ci-tools/emsdk/emsdk.bat install 4.0.10
+            if ($LASTEXITCODE -ne 0) { throw "emsdk install 4.0.10 failed" }
+          }
+          .ci-tools/emsdk/emsdk.bat activate 4.0.10
+          if ($LASTEXITCODE -ne 0) { throw "emsdk activate 4.0.10 failed" }
+          if (-not (Test-Path .ci-tools/emsdk/upstream/emscripten/em++.py)) {
+            throw "Emscripten compiler was not prepared at .ci-tools/emsdk/upstream/emscripten/em++.py"
+          }
+
+      - name: Install plugin build tools
+        shell: pwsh
+        run: |
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+          if ($LASTEXITCODE -ne 0) { throw "TypeScript install failed" }
+          corepack enable
+
       - name: Cache source-built Android V8
         uses: actions/cache@v4
         with:
