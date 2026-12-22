@@ -353,6 +353,37 @@ build_busybox() {
     local arch
     arch="$(busybox_arch_for_abi "$abi")"
 
+    # Pin the NDK sysroot explicitly and verify clang can find its own
+    # resource headers (stddef.h) before building. On the GitHub Ubuntu
+    # runner the wrapper's default header search failed with
+    # "include/libbb.h:17: fatal error: 'stddef.h' file not found" even
+    # though the same script works on Fedora WSL; BusyBox adds no
+    set_config_value "$out_dir/.config" "CONFIG_SYSROOT" "\"$sysroot\""
+    # failure is in the toolchain's default search paths. An explicit
+    set_config_value "$out_dir/.config" "CONFIG_SYSROOT" "\"$sysroot\""
+    # resource include dir makes the search deterministic.
+    local sysroot="$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+    local extra_cflags="-D__ANDROID__ -DANDROID"
+    local resource_dir
+    resource_dir="$("$cc" -print-resource-dir)"
+    echo "busybox cc: $cc"
+    "$cc" --version | head -n 1
+    echo "clang resource dir: $resource_dir"
+    echo "ndk sysroot: $sysroot"
+    if [ ! -f "$resource_dir/include/stddef.h" ]; then
+        local found_stddef
+        found_stddef="$(find "$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/lib/clang" -path '*/include/stddef.h' -print -quit 2>/dev/null || true)"
+        if [ -n "$found_stddef" ]; then
+            extra_cflags="$extra_cflags -I$(dirname "$found_stddef")"
+            echo "stddef.h missing from resource dir; adding -I$(dirname "$found_stddef")"
+        else
+            echo "stddef.h not found under NDK clang lib dir" >&2
+        fi
+    fi
+    # Fail fast with a clear probe instead of deep inside the build.
+    printf '#include <stddef.h>\n' | "$cc" --sysroot="$sysroot" $extra_cflags -E -x c - >/dev/null
+    echo "stddef.h probe: ok"
+
     rm -rf "$out_dir"
     mkdir -p "$out_dir"
 
@@ -367,9 +398,9 @@ build_busybox() {
         OBJDUMP="$toolchain_dir/llvm-objdump" \
         HOSTCC=gcc
     set_config_value "$out_dir/.config" "CONFIG_CROSS_COMPILER_PREFIX" '""'
-    set_config_value "$out_dir/.config" "CONFIG_EXTRA_CFLAGS" '"-D__ANDROID__ -DANDROID"'
+    set_config_value "$out_dir/.config" "CONFIG_EXTRA_CFLAGS" "\"$extra_cflags\""
     set_config_value "$out_dir/.config" "CONFIG_EXTRA_LDFLAGS" '"-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"'
-    set_config_value "$out_dir/.config" "CONFIG_SYSROOT" '""'
+    set_config_value "$out_dir/.config" "CONFIG_SYSROOT" "\"$sysroot\""
     set_config_value "$out_dir/.config" "CONFIG_PREFIX" "\"$out_dir/install\""
     set_config_value "$out_dir/.config" "CONFIG_PIE" "y"
     set_config_value "$out_dir/.config" "CONFIG_USE_BB_CRYPT" "y"
