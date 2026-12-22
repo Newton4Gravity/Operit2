@@ -387,6 +387,34 @@ build_busybox() {
     rm -rf "$out_dir"
     mkdir -p "$out_dir"
 
+    # BusyBox 1.38 android2_defconfig/trylink inject AOSP-style link flags
+    # (CFI/LTO/HWASan/ICF, --sort-section/--sort-common) that the NDK clang
+    # driver rejects as unknown arguments at LINK busybox_unstripped.
+    # Filter exactly those tokens through a CC wrapper; compile and link
+    # otherwise use the real compiler unchanged.
+    local real_cc="$cc"
+    local cc_wrapper="$out_dir/cc-filter.sh"
+    cat > "$cc_wrapper" <<EOF
+#!/usr/bin/env bash
+args=()
+for arg in "\$@"; do
+    case "\$arg" in
+        -Wl,--sort-section,alignment|-Wl,--sort-common|-Wl,--icf=all|\
+        -fwhole-program-vtables|-fsanitize=cfi|-fsanitize-cfi-cross-dso|\
+        -fsanitize-cfi-icall-generalize-pointers|-Wl,--lto-O2|\
+        -Wl,--plugin-opt=-import-instr-limit=5|\
+        -Wl,-mllvm,-import-instr-limit=5|-Wl,-mllvm,-hwasan-globals=0)
+            ;;
+        *) args+=("\$arg") ;;
+    esac
+done
+exec "$real_cc" "\${args[@]}"
+EOF
+    chmod +x "$cc_wrapper"
+    cc="$cc_wrapper"
+
+    env -u CFLAGS -u CPPFLAGS -u CXXFLAGS -u LDFLAGS \
+        -u EXTRA_CFLAGS -u EXTRA_LDFLAGS -u EXTRA_LDLIBS \
     make -C "$busybox_src" O="$out_dir" android2_defconfig \
         ARCH="$arch" \
         CROSS_COMPILE= \
@@ -400,6 +428,7 @@ build_busybox() {
     set_config_value "$out_dir/.config" "CONFIG_CROSS_COMPILER_PREFIX" '""'
     set_config_value "$out_dir/.config" "CONFIG_EXTRA_CFLAGS" "\"$extra_cflags\""
     set_config_value "$out_dir/.config" "CONFIG_EXTRA_LDFLAGS" '"-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"'
+    set_config_value "$out_dir/.config" "CONFIG_EXTRA_LDLIBS" '""'
     set_config_value "$out_dir/.config" "CONFIG_SYSROOT" "\"$sysroot\""
     set_config_value "$out_dir/.config" "CONFIG_PREFIX" "\"$out_dir/install\""
     set_config_value "$out_dir/.config" "CONFIG_PIE" "y"
@@ -414,7 +443,9 @@ build_busybox() {
     set_config_disabled "$out_dir/.config" "CONFIG_TC"
 
     set +o pipefail
-    yes "" | make -C "$busybox_src" O="$out_dir" oldconfig \
+    yes "" | env -u CFLAGS -u CPPFLAGS -u CXXFLAGS -u LDFLAGS \
+        -u EXTRA_CFLAGS -u EXTRA_LDFLAGS -u EXTRA_LDLIBS \
+        make -C "$busybox_src" O="$out_dir" oldconfig \
         ARCH="$arch" \
         CROSS_COMPILE= \
         CC="$cc" \
@@ -427,6 +458,9 @@ build_busybox() {
     oldconfig_status="${PIPESTATUS[1]}"
     set -o pipefail
     test "$oldconfig_status" -eq 0
+    grep -E '^CONFIG_(EXTRA_|SYSROOT|PIE)' "$out_dir/.config" || true
+    env -u CFLAGS -u CPPFLAGS -u CXXFLAGS -u LDFLAGS \
+        -u EXTRA_CFLAGS -u EXTRA_LDFLAGS -u EXTRA_LDLIBS \
     make -C "$busybox_src" O="$out_dir" -j"$(nproc)" \
         ARCH="$arch" \
         CROSS_COMPILE= \
