@@ -170,6 +170,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "TypeScript install failed" }
           corepack enable
 
+      - name: Install Android SDK CMake 3.22.1
+        shell: pwsh
+        run: |
+          $sdkRoot = $env:ANDROID_SDK_ROOT
+          if ([string]::IsNullOrWhiteSpace($sdkRoot)) { $sdkRoot = $env:ANDROID_HOME }
+          if ([string]::IsNullOrWhiteSpace($sdkRoot)) { $sdkRoot = "C:\Android\android-sdk" }
+          $cmakeExe = Join-Path $sdkRoot "cmake\3.22.1\bin\cmake.exe"
+          $ninjaExe = Join-Path $sdkRoot "cmake\3.22.1\bin\ninja.exe"
+          if (-not (Test-Path -LiteralPath $cmakeExe)) {
+            $sdkmanager = Join-Path $sdkRoot "cmdline-tools\latest\bin\sdkmanager.bat"
+            if (-not (Test-Path -LiteralPath $sdkmanager)) {
+              throw "sdkmanager was not found at $sdkmanager"
+            }
+            ("y`n" * 20) | & $sdkmanager --sdk_root=$sdkRoot --licenses | Out-Null
+            & $sdkmanager --sdk_root=$sdkRoot "cmake;3.22.1"
+            if ($LASTEXITCODE -ne 0) { throw "sdkmanager install cmake;3.22.1 failed" }
+          }
+          if (-not (Test-Path -LiteralPath $cmakeExe)) {
+            throw "Android SDK CMake was not prepared at $cmakeExe"
+          }
+          if (-not (Test-Path -LiteralPath $ninjaExe)) {
+            throw "Android SDK Ninja was not prepared at $ninjaExe"
+          }
+          & $cmakeExe --version
+
       - name: Cache source-built Android V8
         uses: actions/cache@v4
         with:
