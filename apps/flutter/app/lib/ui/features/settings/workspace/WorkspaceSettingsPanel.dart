@@ -12,7 +12,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../components/SettingsSatinControls.dart';
-import  'DevBoxSettingsPanel.dart';
+import 'DevBoxSettingsPanel.dart';
 import 'TerminalProfilesSettings.dart';
 import 'WorkspaceSettingsSection.dart';
 
