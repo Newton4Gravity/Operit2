@@ -10,16 +10,23 @@ Top-level host directories describe the runtime platform or a shared host
 implementation area:
 
 ```text
-hosts/android   Android native host implementations
-hosts/ohos      OpenHarmony native host implementations
-hosts/apple     Apple native host implementations
-hosts/linux     Linux native host implementations
-hosts/windows   Windows native host implementations
-hosts/web       WebAssembly/browser-platform host implementations
-hosts/boards    Board-specific host implementations and board app profiles
-hosts/server    Server-target host implementations
-hosts/common    Native/server host code shared by multiple platform or app hosts
+hosts/android               Android native host implementations
+hosts/apple                 Apple native host implementations shared across Apple platforms
+hosts/common                Native host capability code shared by multiple platform or app hosts
+hosts/desktop-cli-launcher  C++ launcher for the desktop CLI
+hosts/ios                   iOS host implementations
+hosts/linux                 Linux native host implementations
+hosts/macos                 macOS native host implementations
+hosts/ohos                  OpenHarmony native host implementations
+hosts/plugin-sdk-client     Plugin SDK client host support
+hosts/tests                 Host test fixtures and contract tests
+hosts/unix                  Shared Unix host code (daemon)
+hosts/web                   WebAssembly/browser-platform host implementations
+hosts/windows               Windows native host implementations
 ```
+
+Board-specific host implementations and board app profiles live under
+`edge/boards`, not under `hosts/`.
 
 `hosts/web` means the WebAssembly/browser platform host. It does not mean an
 in-app browser, a WebView surface, Web Access, or a workspace browser tab.

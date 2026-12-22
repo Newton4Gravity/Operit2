@@ -87,7 +87,7 @@ impl ToolPermissionSystem {
         type Systems = Vec<(std::sync::Weak<dyn operit_host_api::RuntimeStorageHost>, ToolPermissionSystem)>;
         static SYSTEMS: std::sync::OnceLock<Mutex<Systems>> = std::sync::OnceLock::new();
         let owner = Arc::downgrade(&storage);
-        let mut systems = SYSTEMS.get_or_init(Default::default).lock().expect("Permission systems poisoned");
+        let mut systems = SYSTEMS.get_or_init(Default::default).lock().unwrap_or_else(|error| error.into_inner());
         if let Some((_, system)) = systems.iter().find(|(key, _)| std::sync::Weak::ptr_eq(key, &owner)) {
             return system.clone();
         }
@@ -117,7 +117,7 @@ impl ToolPermissionSystem {
     {
         self.operationDescriptionRegistry
             .lock()
-            .expect("tool permission registry mutex poisoned")
+            .unwrap_or_else(|error| error.into_inner())
             .insert(toolName.to_string(), Arc::new(descriptionGenerator));
     }
 
@@ -131,7 +131,7 @@ impl ToolPermissionSystem {
         *self
             .asyncPermissionRequester
             .lock()
-            .expect("tool async permission requester mutex poisoned") =
+            .unwrap_or_else(|error| error.into_inner()) =
             Some(Arc::new(move |tool, description, chatId| {
                 Box::pin(requester(tool, description, chatId))
             }));
@@ -143,7 +143,7 @@ impl ToolPermissionSystem {
         *self
             .asyncPermissionRequester
             .lock()
-            .expect("tool async permission requester mutex poisoned") = None;
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 
     /// Clears approvals that were granted for the current runtime session.
@@ -151,7 +151,7 @@ impl ToolPermissionSystem {
     pub fn clearSessionApprovals(&self) {
         self.sessionApprovedTools
             .lock()
-            .expect("tool permission session approvals mutex poisoned")
+            .unwrap_or_else(|error| error.into_inner())
             .clear();
     }
 
@@ -178,7 +178,7 @@ impl ToolPermissionSystem {
     pub fn getOperationDescription(&self, tool: &AITool) -> String {
         self.operationDescriptionRegistry
             .lock()
-            .expect("tool permission registry mutex poisoned")
+            .unwrap_or_else(|error| error.into_inner())
             .get(&tool.name)
             .map(|generator| generator(tool))
             .unwrap_or_else(|| format!("Tool operation: {}", tool.name))
@@ -210,7 +210,7 @@ impl ToolPermissionSystem {
         if self
             .sessionApprovedTools
             .lock()
-            .expect("tool permission session approvals mutex poisoned")
+            .unwrap_or_else(|error| error.into_inner())
             .contains(&tool.name)
         {
             return Ok(true);
@@ -220,7 +220,7 @@ impl ToolPermissionSystem {
         let requester = self
             .asyncPermissionRequester
             .lock()
-            .expect("tool async permission requester mutex poisoned")
+            .unwrap_or_else(|error| error.into_inner())
             .clone();
         let result = match requester {
             Some(callback) => callback(tool.clone(), description, chatId).await,
@@ -246,7 +246,7 @@ impl ToolPermissionSystem {
             PermissionRequestResult::ALLOW_SESSION => {
                 self.sessionApprovedTools
                     .lock()
-                    .expect("tool permission session approvals mutex poisoned")
+                    .unwrap_or_else(|error| error.into_inner())
                     .insert(tool.name.clone());
                 Ok(true)
             }

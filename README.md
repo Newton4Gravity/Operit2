@@ -44,11 +44,13 @@ These capabilities are not identical across all platforms. Whether an operation 
 The CLI already provides entry points for pairing, discovery, connection, sessions, transport methods, and Space member management. Nodes establish authenticated connections through Link Access, and PeerLink then carries Space requests and synchronization traffic. It is suitable for experimentation on a local or controlled LAN:
 
 ```powershell
-operit2 cli link serve --bind <address:port> --token <strong-token>
 operit2 cli link discover
-operit2 cli link connect <url> --token <token> --save <session-name>
-operit2 cli link space join <session-name>
+operit2 cli link pair-start
+operit2 cli link pair-finish <pairing-id> <confirmation-code>
+operit2 cli link connect <node-id>
+operit2 cli link listen --bind <address>
 operit2 cli link space show
+operit2 cli link space join
 ```
 
 Use the actual output of `operit2 --help` and `operit2 cli` as the source of truth for command parameters. Do not listen on the public internet with the default development token, and do not put tokens, private keys, or real business data into public logs or screenshots.
