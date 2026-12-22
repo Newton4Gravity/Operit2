@@ -24,11 +24,16 @@ musegadget, Shizuku commands, or an APK toolchain yet.
   for first unlock. Foreground-service start refusals are logged, not fatal.
 - Platform channel: `devBoxStart`, `devBoxStop`, `devBoxStatus`,
   `devBoxLogs` on `operit/runtime`, handled by `DevBoxChannel` and routed by
-  `RuntimeMethodChannelRouter`.
+  `RuntimeMethodChannelRouter` (kept out of the large
+  `AndroidPlatformChannel` to keep the S1 diff compile-safe).
 - Dart: `DevBoxChannel` wrapper and `DevBoxSettingsPanel` (toggle, status,
-  restart count, log tail, refresh).
+  restart count, log tail, refresh). **Panel wiring into
+  `WorkspaceSettingsPanel` is deferred**: that file is ~29 KB and whole-file
+  replacement through the connector risked corrupting unrelated settings
+  code, so S1 ships the panel unwired rather than breaking the build. Wire
+  it after `TerminalProfilesSettings` in a follow-up with a normal checkout.
 
-## Acceptance test (Pixel)
+## Acceptance test (Pixel, after panel wiring)
 
 1. Install the CI-built APK (see below) without uninstalling first; confirm
    update-in-place works with the installed signing key.
@@ -41,6 +46,9 @@ musegadget, Shizuku commands, or an APK toolchain yet.
    toggling (boot receiver + persisted desired-running).
 6. Turn the toggle off. Child stops, core runtime keeps working, and a
    reboot does not restart Dev Box.
+
+Until the panel is wired, the channel methods can be exercised from Dart
+via `DevBoxChannel` in a debug build.
 
 ## Known limits
 
