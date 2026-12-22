@@ -358,9 +358,9 @@ build_busybox() {
     # runner the wrapper's default header search failed with
     # "include/libbb.h:17: fatal error: 'stddef.h' file not found" even
     # though the same script works on Fedora WSL; BusyBox adds no
-    set_config_value "$out_dir/.config" "CONFIG_SYSROOT" "\"$sysroot\""
+    # -nostdinc and treats an empty CONFIG_SYSROOT as unset, so the
     # failure is in the toolchain's default search paths. An explicit
-    set_config_value "$out_dir/.config" "CONFIG_SYSROOT" "\"$sysroot\""
+    # --sysroot (via CONFIG_SYSROOT) plus, if needed, -I for the clang
     # resource include dir makes the search deterministic.
     local sysroot="$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
     local extra_cflags="-D__ANDROID__ -DANDROID"
