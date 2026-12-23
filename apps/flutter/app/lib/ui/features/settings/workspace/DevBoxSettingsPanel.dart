@@ -19,6 +19,9 @@ class DevBoxSettingsPanel extends StatefulWidget {
 }
 
 class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
+  // Mirrors the native MAX_STATE_FILE_BYTES limit in DevBoxSupervisor.
+  static const int _maxStateFileBytes = 1024 * 1024;
+
   static const Set<String> _stateFileNames = <String>{
     'identity.json',
     'pairing.json',
@@ -88,7 +91,20 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
     final files = <String, List<int>>{};
     for (final file in picked) {
       if (_stateFileNames.contains(file.name)) {
+        // Check size before reading so an oversized accidental pick shows
+        // the validation error instead of loading the whole file.
+        final size = await file.length();
+        if (!mounted) return;
+        if (size > _maxStateFileBytes) {
+          setState(() {
+            _error =
+                '${file.name} is larger than 1 MiB and cannot be a '
+                'pairing state file.';
+          });
+          return;
+        }
         files[file.name] = await file.readAsBytes();
+        if (!mounted) return;
       }
     }
     if (files.isEmpty) {
