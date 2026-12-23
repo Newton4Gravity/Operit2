@@ -3,6 +3,9 @@ package app.operit
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.File
 import java.util.concurrent.Executors
@@ -11,13 +14,22 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * S1 Pixel Dev Box supervisor.
+ * S2 Pixel Dev Box supervisor.
  *
- * Supervises one fixed dummy heartbeat child so the foreground-service,
- * boot-restart, status, and log plumbing can be proven on-device before the
- * PRoot/musegadget daemon exists. No command is accepted from intents, the
- * platform channel, or preferences: the child command is a compile-time
- * constant in this file.
+ * Supervises the musegadget daemon inside the downloaded Ubuntu PRoot
+ * rootfs. The PRoot launch mirrors the Rust builder
+ * (hosts/android/src/runtime_common.rs::buildAndroidProotCommandWithRootfs)
+ * exactly — same argv order, binds, and env — because the launch spec is
+ * plain data and a daemon needs pipes, not the PTY/JNI path. No command is
+ * accepted from intents, the platform channel, or preferences: the guest
+ * command is a fixed bootstrap script written by this file, which installs
+ * musegadget on first run and then execs `musegadget run --run-as root`.
+ *
+ * Pairing state (identity.json / pairing.json / sdk_token) lives in
+ * app-private storage under filesDir/devbox-state, which is visible inside
+ * the guest at the same absolute path via the internal-root bind. State is
+ * imported through the settings panel (pair-elsewhere); contents are never
+ * logged.
  */
 class DevBoxSupervisor private constructor(context: Context) {
 
@@ -30,14 +42,17 @@ class DevBoxSupervisor private constructor(context: Context) {
             Thread(runnable, "devbox-supervisor").apply { isDaemon = true }
         }
     private val logFile: File = File(appContext.filesDir, LOG_FILE_NAME)
+    private val stateDir: File = File(appContext.filesDir, STATE_DIR_NAME)
 
     private var process: Process? = null
+    private var spawnPending: Boolean = false
     private var generation: Long = 0L
     private var restartFuture: ScheduledFuture<*>? = null
     private var consecutiveFailures: Int = 0
     private var startedAtMillis: Long = prefs.getLong(KEY_STARTED_AT, 0L)
     private var lastExitCode: Int? = null
     private var lastError: String? = prefs.getString(KEY_LAST_ERROR, null)
+    private var rootfsPath: String? = prefs.getString(KEY_ROOTFS_PATH, null)
 
     fun isDesiredRunning(): Boolean = prefs.getBoolean(KEY_DESIRED_RUNNING, false)
 
@@ -49,7 +64,7 @@ class DevBoxSupervisor private constructor(context: Context) {
                 .putBoolean(KEY_DESIRED_RUNNING, true)
                 .apply()
             cancelPendingRestartLocked()
-            startChildLocked()
+            requestSpawnLocked()
         }
         return status()
     }
@@ -58,7 +73,7 @@ class DevBoxSupervisor private constructor(context: Context) {
     fun ensureRunningIfDesired(): Map<String, Any?> {
         synchronized(lock) {
             if (isDesiredRunning()) {
-                startChildLocked()
+                requestSpawnLocked()
             }
         }
         return status()
@@ -100,17 +115,94 @@ class DevBoxSupervisor private constructor(context: Context) {
         terminate(child)
     }
 
+    /**
+     * Imports pairing state files by exact name. Contents are validated only
+     * for shape, written mode 0600, and never logged. Restarts the child if
+     * it is running so a new identity takes effect cleanly.
+     */
+    fun importState(files: Map<String, ByteArray>): Map<String, Any?> {
+        require(files.isNotEmpty()) { "no state files supplied" }
+        for ((name, bytes) in files) {
+            require(name in STATE_FILE_NAMES) { "unexpected state file: $name" }
+            require(bytes.isNotEmpty() && bytes.size <= MAX_STATE_FILE_BYTES) {
+                "state file $name has invalid size"
+            }
+            val text = String(bytes, Charsets.UTF_8)
+            when (name) {
+                "identity.json" -> require(text.contains("\"mac\"")) {
+                    "identity.json does not look like a musegadget identity"
+                }
+                "pairing.json" -> require(
+                    text.contains("\"access_token\"") && text.contains("\"node_id\""),
+                ) { "pairing.json does not look like a musegadget pairing" }
+                "sdk_token" -> require(SDK_TOKEN_REGEX.matches(text.trim())) {
+                    "sdk_token does not look like an SDK token"
+                }
+            }
+        }
+        synchronized(lock) {
+            stateDir.mkdirs()
+            chmodQuietly(stateDir, MODE_0700)
+            for ((name, bytes) in files) {
+                writeStateFileLocked(name, bytes)
+            }
+            appendLogLocked("devbox state imported: ${files.keys.sorted().joinToString(", ")}")
+            restartChildIfRunningLocked()
+        }
+        return status()
+    }
+
+    /** Stores an SDK token pasted locally in the app. Never logged. */
+    fun setSdkToken(token: String): Map<String, Any?> {
+        val trimmed = token.trim()
+        require(SDK_TOKEN_REGEX.matches(trimmed)) {
+            "that does not look like an SDK token (expected mgst_...)"
+        }
+        synchronized(lock) {
+            stateDir.mkdirs()
+            chmodQuietly(stateDir, MODE_0700)
+            writeStateFileLocked("sdk_token", (trimmed + "\n").toByteArray(Charsets.UTF_8))
+            appendLogLocked("devbox sdk_token updated")
+            restartChildIfRunningLocked()
+        }
+        return status()
+    }
+
+    /** Deletes all pairing state. The daemon restarts unpaired if running. */
+    fun clearState(): Map<String, Any?> {
+        synchronized(lock) {
+            for (name in STATE_FILE_NAMES) {
+                File(stateDir, name).delete()
+            }
+            appendLogLocked("devbox state cleared")
+            restartChildIfRunningLocked()
+        }
+        return status()
+    }
+
     fun status(): Map<String, Any?> {
         synchronized(lock) {
+            val pairing = File(stateDir, "pairing.json")
+            val nodeId = if (pairing.isFile) {
+                NODE_ID_REGEX.find(pairing.readText(Charsets.UTF_8))?.groupValues?.get(1)
+            } else {
+                null
+            }
             return mapOf(
                 "enabled" to prefs.getBoolean(KEY_ENABLED, false),
                 "desiredRunning" to isDesiredRunning(),
-                "running" to (process != null),
+                "running" to (process != null || spawnPending),
                 "restartCount" to prefs.getInt(KEY_RESTART_COUNT, 0),
                 "lastExitCode" to lastExitCode,
                 "lastError" to lastError,
                 "startedAtMillis" to startedAtMillis,
                 "logPath" to logFile.absolutePath,
+                "paired" to (pairing.isFile && pairing.length() > 0),
+                "nodeId" to nodeId,
+                "hasIdentity" to File(stateDir, "identity.json").isFile,
+                "hasSdkToken" to File(stateDir, "sdk_token").isFile,
+                "rootfsPath" to rootfsPath,
+                "stateDir" to stateDir.absolutePath,
             )
         }
     }
@@ -125,14 +217,24 @@ class DevBoxSupervisor private constructor(context: Context) {
         }
     }
 
-    private fun startChildLocked() {
-        if (process != null) return
+    /** Queues a spawn on the supervisor executor; preflight does file IO. */
+    private fun requestSpawnLocked() {
+        if (process != null || spawnPending) return
+        spawnPending = true
         val myGeneration = ++generation
+        executor.execute {
+            synchronized(lock) {
+                spawnPending = false
+                if (generation == myGeneration && isDesiredRunning() && process == null) {
+                    spawnLocked(myGeneration)
+                }
+            }
+        }
+    }
+
+    private fun spawnLocked(myGeneration: Long) {
         try {
-            val child = ProcessBuilder(CHILD_COMMAND)
-                .redirectErrorStream(true)
-                .directory(appContext.filesDir)
-                .start()
+            val child = launchDaemonLocked()
             process = child
             startedAtMillis = System.currentTimeMillis()
             lastError = null
@@ -140,13 +242,228 @@ class DevBoxSupervisor private constructor(context: Context) {
                 .putLong(KEY_STARTED_AT, startedAtMillis)
                 .remove(KEY_LAST_ERROR)
                 .apply()
-            appendLogLocked("devbox child started generation=$myGeneration")
+            appendLogLocked("devbox child started generation=$myGeneration rootfs=$rootfsPath")
+            if (!File(stateDir, "pairing.json").isFile) {
+                appendLogLocked(
+                    "devbox not paired yet: import identity.json + pairing.json " +
+                        "+ sdk_token in Workspace settings (daemon will keep polling)",
+                )
+            }
             drainOutput(child)
             watchExit(child, myGeneration)
+        } catch (error: PreflightException) {
+            process = null
+            recordErrorLocked(error.message ?: "devbox preflight failed")
+            appendLogLocked("devbox not retrying until next start: ${error.message}")
         } catch (error: Throwable) {
             process = null
             recordErrorLocked("child start failed: ${error.message}")
             scheduleRestartLocked(myGeneration)
+        }
+    }
+
+    /**
+     * Builds and starts the PRoot daemon process, mirroring the Rust
+     * buildAndroidProotCommandWithRootfs argv/env for a /root guest cwd.
+     */
+    private fun launchDaemonLocked(): Process {
+        val rootfs = resolveUbuntuRootfsLocked()
+        val paths = ensureRuntimePathsLocked()
+        val internalRoot = appContext.filesDir
+        val runtimeRoot = File(internalRoot, "runtime")
+        val workspaceRoot = File(internalRoot, "workspaces")
+        runtimeRoot.mkdirs()
+        workspaceRoot.mkdirs()
+        stateDir.mkdirs()
+        chmodQuietly(stateDir, MODE_0700)
+
+        // Placeholder dirs inside the target rootfs for same-path binds,
+        // mirroring ensureRootfsAbsolutePath in the Rust builder.
+        for (absolute in listOf(
+            internalRoot.absolutePath,
+            runtimeRoot.absolutePath,
+            workspaceRoot.absolutePath,
+            "/data/local/tmp",
+            "/root",
+        )) {
+            File(rootfs, absolute.trimStart('/')).mkdirs()
+        }
+        File(rootfs, "dev/pts").mkdirs()
+        repairMountPlaceholder(File(rootfs, "storage"))
+        repairMountPlaceholder(File(rootfs, "sdcard"))
+        paths.tmpDir.mkdirs()
+
+        val bootstrap = writeBootstrapScriptLocked()
+
+        val argv = mutableListOf(
+            paths.proot.absolutePath,
+            "-0",
+            "--link2symlink",
+            "-r", rootfs.absolutePath,
+            "-b", "/proc",
+            "-b", "/dev",
+            "-b", "/sys",
+            "-b", "/dev/pts",
+            "-b", "/sdcard",
+            "-b", "/storage",
+            "-b", "/data/local/tmp:/data/local/tmp",
+            "-b", "${internalRoot.absolutePath}:${internalRoot.absolutePath}",
+            "-b", "${runtimeRoot.absolutePath}:${runtimeRoot.absolutePath}",
+            "-b", "${workspaceRoot.absolutePath}:${workspaceRoot.absolutePath}",
+            "-w", "/root",
+            "/bin/bash", "--noprofile", "--norc", bootstrap.absolutePath,
+        )
+        val builder = ProcessBuilder(argv)
+            .redirectErrorStream(true)
+            .redirectInput(File("/dev/null"))
+            .directory(paths.runtimeDir)
+        val env = builder.environment()
+        env["PROOT_TMP_DIR"] = paths.tmpDir.absolutePath
+        env["PROOT_LOADER"] = paths.loader.absolutePath
+        env.remove("PROOT_NO_SECCOMP")
+        env["LD_LIBRARY_PATH"] = ""
+        env["HOME"] = "/root"
+        env["LANG"] = "C.UTF-8"
+        env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["MUSEGADGET_STATE_DIR"] = stateDir.absolutePath
+        env["MUSEGADGET_SOCKET"] = File(stateDir, "musegadget.sock").absolutePath
+        return builder.start()
+    }
+
+    /**
+     * Finds the downloaded Ubuntu rootfs: persisted choice first, else scan
+     * distributions/rootfs_<32hex> and identify Ubuntu via etc/os-release.
+     * Directory names carry no distro identity.
+     */
+    private fun resolveUbuntuRootfsLocked(): File {
+        rootfsPath?.let { saved ->
+            val dir = File(saved)
+            if (isUbuntuRootfs(dir)) return dir.canonicalFile
+        }
+        val distributions = File(appContext.filesDir, "android-runtime/distributions")
+        val candidates = distributions.listFiles()
+            ?.filter { it.isDirectory && ROOTFS_DIR_REGEX.matches(it.name) }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        val ubuntu = candidates.firstOrNull { isUbuntuRootfs(it) }
+            ?: throw PreflightException(
+                "no Ubuntu rootfs found under ${distributions.absolutePath}; " +
+                    "download Ubuntu 24.04 in Workspace settings first",
+            )
+        val canonical = ubuntu.canonicalFile
+        rootfsPath = canonical.absolutePath
+        prefs.edit().putString(KEY_ROOTFS_PATH, rootfsPath).apply()
+        return canonical
+    }
+
+    private fun isUbuntuRootfs(dir: File): Boolean {
+        if (!File(dir, "bin/bash").isFile) return false
+        val osRelease = File(dir, "etc/os-release")
+        if (!osRelease.isFile) return false
+        return try {
+            osRelease.readLines(Charsets.UTF_8).any { line ->
+                val trimmed = line.trim()
+                trimmed == "ID=ubuntu" || trimmed == "ID=\"ubuntu\""
+            }
+        } catch (error: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Returns runtime paths without clobbering the core runtime's env:
+     * derive arithmetically when proot/loader links already exist (the
+     * normal case after first app launch), and only call prepare() with
+     * default roots when they do not.
+     */
+    private fun ensureRuntimePathsLocked(): AndroidRuntimePaths {
+        val packagedAbis = appContext.assets.list("android-runtime")?.toSet() ?: emptySet()
+        val abi = Build.SUPPORTED_ABIS.firstOrNull { it in packagedAbis }
+            ?: throw PreflightException("no packaged Android runtime ABI for this device")
+        val runtimeDir = File(appContext.filesDir, "android-runtime/$abi")
+        val proot = File(runtimeDir, "proot")
+        val loader = File(runtimeDir, "loader")
+        if (!proot.exists() || !loader.exists()) {
+            return AndroidRuntimeAssets.prepare(
+                appContext,
+                File(appContext.filesDir, "runtime"),
+                File(appContext.filesDir, "workspaces"),
+            )
+        }
+        return AndroidRuntimePaths(
+            abi = abi,
+            runtimeDir = runtimeDir,
+            rootfsDir = File(runtimeDir, "rootfs"),
+            busybox = File(runtimeDir, "busybox"),
+            bash = File(runtimeDir, "bash"),
+            proot = proot,
+            loader = loader,
+            nativeLibraryDir = File(appContext.applicationInfo.nativeLibraryDir),
+            runtimeRoot = File(appContext.filesDir, "runtime"),
+            workspaceRoot = File(appContext.filesDir, "workspaces"),
+            internalRoot = appContext.filesDir,
+            tmpDir = File(runtimeDir, "tmp"),
+        )
+    }
+
+    /** Approximates repairAndroidMountPlaceholders for storage/sdcard. */
+    private fun repairMountPlaceholder(dir: File) {
+        try {
+            val stat = Os.lstat(dir.absolutePath)
+            val isDir = OsConstants.S_ISDIR(stat.st_mode)
+            val mode = stat.st_mode and MODE_MASK
+            if (isDir && mode == 0 && (dir.list()?.isEmpty() != false)) {
+                Os.chmod(dir.absolutePath, MODE_0700)
+            }
+        } catch (error: ErrnoException) {
+            dir.mkdirs()
+        }
+    }
+
+    private fun writeBootstrapScriptLocked(): File {
+        val dir = File(appContext.filesDir, "devbox")
+        dir.mkdirs()
+        val script = File(dir, "bootstrap.sh")
+        script.writeText(BOOTSTRAP_SCRIPT, Charsets.UTF_8)
+        return script
+    }
+
+    private fun writeStateFileLocked(name: String, bytes: ByteArray) {
+        val target = File(stateDir, name)
+        val tmp = File(stateDir, "$name.tmp")
+        tmp.writeBytes(bytes)
+        chmodQuietly(tmp, MODE_0600)
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        chmodQuietly(target, MODE_0600)
+    }
+
+    private fun restartChildIfRunningLocked() {
+        val child = process ?: return
+        generation++
+        cancelPendingRestartLocked()
+        process = null
+        terminate(child)
+        if (isDesiredRunning()) {
+            val myGeneration = generation
+            executor.schedule({
+                synchronized(lock) {
+                    if (generation == myGeneration && isDesiredRunning()) {
+                        requestSpawnLocked()
+                    }
+                }
+            }, RESTART_AFTER_STATE_CHANGE_SECONDS, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun chmodQuietly(file: File, mode: Int) {
+        try {
+            Os.chmod(file.absolutePath, mode)
+        } catch (error: Throwable) {
+            Log.w(TAG, "Dev Box chmod failed for ${file.name}", error)
         }
     }
 
@@ -178,9 +495,15 @@ class DevBoxSupervisor private constructor(context: Context) {
                 if (uptimeMillis >= STABLE_UPTIME_MILLIS) consecutiveFailures = 0
                 appendLogLocked("devbox child exited code=$exitCode uptimeMs=$uptimeMillis")
                 if (isDesiredRunning()) {
-                    val restarts = prefs.getInt(KEY_RESTART_COUNT, 0) + 1
-                    prefs.edit().putInt(KEY_RESTART_COUNT, restarts).apply()
-                    scheduleRestartLocked(myGeneration)
+                    if (exitCode == EXIT_CONFIG) {
+                        recordErrorLocked(
+                            "musegadget exited 78 (config/trust store); not restarting",
+                        )
+                    } else {
+                        val restarts = prefs.getInt(KEY_RESTART_COUNT, 0) + 1
+                        prefs.edit().putInt(KEY_RESTART_COUNT, restarts).apply()
+                        scheduleRestartLocked(myGeneration)
+                    }
                 }
             }
         }, "devbox-child-watcher").apply { isDaemon = true }.start()
@@ -196,7 +519,7 @@ class DevBoxSupervisor private constructor(context: Context) {
             synchronized(lock) {
                 restartFuture = null
                 if (generation == myGeneration && isDesiredRunning()) {
-                    startChildLocked()
+                    requestSpawnLocked()
                 }
             }
         }, delaySeconds, TimeUnit.SECONDS)
@@ -252,30 +575,68 @@ class DevBoxSupervisor private constructor(context: Context) {
         }
     }
 
+    private class PreflightException(message: String) : Exception(message)
+
     companion object {
         private const val TAG = "DevBoxSupervisor"
         private const val PREFS_NAME = "pixel_devbox"
         private const val LOG_FILE_NAME = "devbox-supervisor.log"
+        private const val STATE_DIR_NAME = "devbox-state"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_DESIRED_RUNNING = "desiredRunning"
         private const val KEY_RESTART_COUNT = "restartCount"
         private const val KEY_LAST_ERROR = "lastError"
         private const val KEY_STARTED_AT = "startedAtMillis"
+        private const val KEY_ROOTFS_PATH = "rootfsPath"
         private const val MAX_LOG_FILE_BYTES = 256 * 1024
         private const val TRIMMED_LOG_BYTES = 128 * 1024
         private const val MAX_LOG_READ_BYTES = 128 * 1024
+        private const val MAX_STATE_FILE_BYTES = 1024 * 1024
         private const val MAX_BACKOFF_SECONDS = 60L
         private const val MAX_BACKOFF_EXPONENT = 6
         private const val STABLE_UPTIME_MILLIS = 30_000L
         private const val TERMINATE_GRACE_SECONDS = 3L
+        private const val RESTART_AFTER_STATE_CHANGE_SECONDS = 1L
+        private const val EXIT_CONFIG = 78
+        private const val MODE_0700 = 0x1C0
+        private const val MODE_0600 = 0x180
+        private const val MODE_MASK = 0x1FF
 
-        // S1 dummy child only. Later slices replace this fixed command with
-        // the supervised PRoot daemon launch; never accept it from callers.
-        private val CHILD_COMMAND = listOf(
-            "/system/bin/sh",
-            "-c",
-            "while true; do echo devbox-heartbeat; sleep 5; done",
-        )
+        private val STATE_FILE_NAMES = setOf("identity.json", "pairing.json", "sdk_token")
+        private val ROOTFS_DIR_REGEX = Regex("^rootfs_[0-9a-fA-F]{32}$")
+        private val SDK_TOKEN_REGEX = Regex("^mgst_[A-Za-z0-9_-]{43}$")
+        private val NODE_ID_REGEX = Regex("\"node_id\"\\s*:\\s*\"([^\"]+)\"")
+
+        // Fixed guest bootstrap: install musegadget once (network required),
+        // then exec the daemon in the foreground. Never caller-supplied.
+        // SDK pinned to the commit S2 was written against.
+        private val BOOTSTRAP_SCRIPT = """
+            #!/bin/bash
+            set -u
+            export PYTHONUNBUFFERED=1
+            VENV=/opt/musegadget-venv
+            SDK_DIR=/opt/muse-gadget-sdk
+            SDK_COMMIT=dfff3ea5e2b97b493b0b6495cb290dd2221662ed
+            log() { echo "devbox-bootstrap: ${'$'}*"; }
+            if [ ! -x "${'$'}VENV/bin/musegadget" ]; then
+              log "installing musegadget (first run, needs network)"
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update || exit 1
+              apt-get install -y --no-install-recommends \
+                ca-certificates git python3 python3-venv python3-cryptography || exit 1
+              if [ ! -d "${'$'}SDK_DIR/.git" ]; then
+                git clone https://github.com/meta/muse-gadget-sdk "${'$'}SDK_DIR" || exit 1
+              fi
+              git -C "${'$'}SDK_DIR" checkout "${'$'}SDK_COMMIT" || exit 1
+              python3 -m venv --system-site-packages "${'$'}VENV" || exit 1
+              "${'$'}VENV/bin/pip" install --no-deps "${'$'}SDK_DIR/linux" || exit 1
+              "${'$'}VENV/bin/pip" install 'websockets>=15' || exit 1
+              log "musegadget installed"
+            fi
+            mkdir -p "${'$'}MUSEGADGET_STATE_DIR"
+            log "starting musegadget run (state ${'$'}MUSEGADGET_STATE_DIR)"
+            exec "${'$'}VENV/bin/musegadget" run --run-as root
+        """.trimIndent() + "\n"
 
         @Volatile
         private var instance: DevBoxSupervisor? = null
