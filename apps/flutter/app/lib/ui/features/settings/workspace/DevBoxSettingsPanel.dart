@@ -1,12 +1,14 @@
 // ignore_for_file: file_names
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
 import 'DevBoxChannel.dart';
 
-/// Minimal S1 Dev Box settings panel: start/stop, status, restart count,
-/// and a bounded log tail. The supervised child is still a dummy heartbeat;
-/// see docs/pixel-devbox-s1.md.
+/// S2 Dev Box settings panel: start/stop, daemon + pairing status, restart
+/// count, pairing-state import, and a bounded log tail. The supervised
+/// child is the musegadget daemon inside the Ubuntu PRoot rootfs; see
+/// docs/pixel-devbox-s2.md.
 class DevBoxSettingsPanel extends StatefulWidget {
   const DevBoxSettingsPanel({super.key, this.channel = const DevBoxChannel()});
 
@@ -17,6 +19,12 @@ class DevBoxSettingsPanel extends StatefulWidget {
 }
 
 class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
+  static const Set<String> _stateFileNames = <String>{
+    'identity.json',
+    'pairing.json',
+    'sdk_token',
+  };
+
   Map<String, dynamic> _status = <String, dynamic>{};
   String _logs = '';
   bool _busy = false;
@@ -50,13 +58,16 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
   }
 
   Future<void> _setRunning(bool running) async {
+    await _run(() => running ? widget.channel.start() : widget.channel.stop());
+  }
+
+  Future<void> _run(Future<Map<String, dynamic>> Function() action) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final status =
-          running ? await widget.channel.start() : await widget.channel.stop();
+      final status = await action();
       final logs = await widget.channel.logs();
       if (!mounted) return;
       setState(() {
@@ -71,6 +82,85 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
     }
   }
 
+  Future<void> _importStateFiles() async {
+    final picked = await openFiles();
+    if (picked.isEmpty || !mounted) return;
+    final files = <String, List<int>>{};
+    for (final file in picked) {
+      if (_stateFileNames.contains(file.name)) {
+        files[file.name] = await file.readAsBytes();
+      }
+    }
+    if (files.isEmpty) {
+      setState(() {
+        _error =
+            'Pick identity.json, pairing.json, and/or sdk_token from the '
+            'pairing machine export.';
+      });
+      return;
+    }
+    await _run(() => widget.channel.importState(files));
+  }
+
+  Future<void> _pasteSdkToken() async {
+    final controller = TextEditingController();
+    final token = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Paste SDK token'),
+        content: TextField(
+          controller: controller,
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: const InputDecoration(
+            hintText: 'mgst_...',
+            helperText: 'From gadgets.muse.ai. Stored only on this phone.',
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (token == null || token.trim().isEmpty || !mounted) return;
+    await _run(() => widget.channel.setSdkToken(token));
+  }
+
+  Future<void> _clearState() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear pairing state?'),
+        content: const Text(
+          'Deletes identity.json, pairing.json, and sdk_token from this '
+          'phone. The daemon restarts unpaired. Re-pairing needs the '
+          'pair-elsewhere export again.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _run(widget.channel.clearState);
+  }
+
   @override
   Widget build(BuildContext context) {
     final desiredRunning = _status['desiredRunning'] == true;
@@ -78,6 +168,17 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
     final restartCount = _status['restartCount'] ?? 0;
     final lastExitCode = _status['lastExitCode'];
     final lastError = _status['lastError'];
+    final paired = _status['paired'] == true;
+    final nodeId = _status['nodeId'];
+    final hasIdentity = _status['hasIdentity'] == true;
+    final hasSdkToken = _status['hasSdkToken'] == true;
+    final rootfsPath = _status['rootfsPath'];
+
+    final pairingText = paired
+        ? 'Paired${nodeId != null ? ' as $nodeId' : ''}'
+        : 'Not paired'
+            '${hasIdentity ? ' · identity present' : ''}'
+            '${hasSdkToken ? ' · SDK token present' : ''}';
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -92,7 +193,7 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text(
-                    'Pixel Dev Box (S1 supervisor)',
+                    'Pixel Dev Box (S2 musegadget)',
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -105,20 +206,45 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
             ),
             const SizedBox(height: 4),
             const Text(
-              'Supervises a dummy heartbeat child to prove foreground-service, '
-              'boot-restart, status, and log plumbing. No PRoot or Muse '
-              'gadget daemon yet.',
+              'Supervises the musegadget daemon inside the Ubuntu PRoot '
+              'rootfs. First start installs musegadget (needs network). '
+              'Pairing state is imported from a pair-elsewhere export.',
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Keep Dev Box running'),
               subtitle: Text(
                 running
-                    ? 'Child running · restarts: $restartCount'
-                    : 'Child stopped · restarts: $restartCount',
+                    ? 'Daemon running · restarts: $restartCount'
+                    : 'Daemon stopped · restarts: $restartCount',
               ),
               value: desiredRunning,
               onChanged: _busy ? null : _setRunning,
+            ),
+            Text(pairingText),
+            if (rootfsPath != null)
+              Text(
+                'Rootfs: $rootfsPath',
+                style: const TextStyle(fontSize: 12),
+              ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                OutlinedButton(
+                  onPressed: _busy ? null : _importStateFiles,
+                  child: const Text('Import state files'),
+                ),
+                OutlinedButton(
+                  onPressed: _busy ? null : _pasteSdkToken,
+                  child: const Text('Paste SDK token'),
+                ),
+                OutlinedButton(
+                  onPressed: _busy ? null : _clearState,
+                  child: const Text('Clear state'),
+                ),
+              ],
             ),
             if (lastExitCode != null) Text('Last exit code: $lastExitCode'),
             if (lastError != null) Text('Last error: $lastError'),
