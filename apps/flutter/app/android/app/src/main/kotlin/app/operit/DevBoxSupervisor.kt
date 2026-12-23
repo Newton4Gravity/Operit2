@@ -2,6 +2,7 @@ package app.operit
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.system.ErrnoException
 import android.system.Os
@@ -53,6 +54,7 @@ class DevBoxSupervisor private constructor(context: Context) {
     private var lastExitCode: Int? = null
     private var lastError: String? = prefs.getString(KEY_LAST_ERROR, null)
     private var rootfsPath: String? = prefs.getString(KEY_ROOTFS_PATH, null)
+    private var wifiLock: WifiManager.WifiLock? = null
 
     fun isDesiredRunning(): Boolean = prefs.getBoolean(KEY_DESIRED_RUNNING, false)
 
@@ -64,6 +66,7 @@ class DevBoxSupervisor private constructor(context: Context) {
                 .putBoolean(KEY_DESIRED_RUNNING, true)
                 .apply()
             cancelPendingRestartLocked()
+            acquireWifiLockLocked()
             requestSpawnLocked()
         }
         return status()
@@ -73,6 +76,7 @@ class DevBoxSupervisor private constructor(context: Context) {
     fun ensureRunningIfDesired(): Map<String, Any?> {
         synchronized(lock) {
             if (isDesiredRunning()) {
+                acquireWifiLockLocked()
                 requestSpawnLocked()
             }
         }
@@ -94,6 +98,7 @@ class DevBoxSupervisor private constructor(context: Context) {
             cancelPendingRestartLocked()
             child = process
             process = null
+            releaseWifiLockLocked()
         }
         terminate(child)
         appendLog("devbox supervisor stopped by user")
@@ -327,6 +332,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         env["PYTHONUNBUFFERED"] = "1"
         env["MUSEGADGET_STATE_DIR"] = stateDir.absolutePath
+        env["MUSEGADGET_GADGET_NODE_ID"] = "1"
         env["MUSEGADGET_SOCKET"] = File(stateDir, "musegadget.sock").absolutePath
         return builder.start()
     }
@@ -467,6 +473,40 @@ class DevBoxSupervisor private constructor(context: Context) {
         }
     }
 
+    /**
+     * Holds a Wi-Fi lock while Dev Box is desired-running so the daemon's
+     * outbound connection is not starved by Wi-Fi power save. Best-effort:
+     * Doze can still suspend network on battery; musegadget reconnects.
+     */
+    private fun acquireWifiLockLocked() {
+        if (wifiLock?.isHeld == true) return
+        try {
+            val wifiManager =
+                appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifiManager.createWifiLock(mode, "operit:devbox").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (error: Throwable) {
+            Log.w(TAG, "Dev Box Wi-Fi lock acquire failed", error)
+        }
+    }
+
+    private fun releaseWifiLockLocked() {
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (error: Throwable) {
+            Log.w(TAG, "Dev Box Wi-Fi lock release failed", error)
+        }
+        wifiLock = null
+    }
+
     private fun drainOutput(child: Process) {
         Thread({
             try {
@@ -595,7 +635,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         private const val MAX_BACKOFF_SECONDS = 60L
         private const val MAX_BACKOFF_EXPONENT = 6
         private const val STABLE_UPTIME_MILLIS = 30_000L
-        private const val TERMINATE_GRACE_SECONDS = 3L
+        private const val TERMINATE_GRACE_SECONDS = 10L
         private const val RESTART_AFTER_STATE_CHANGE_SECONDS = 1L
         private const val EXIT_CONFIG = 78
         private const val MODE_0700 = 0x1C0

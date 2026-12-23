@@ -94,6 +94,21 @@ Steps:
 **Clear state** in the panel deletes all three files after confirmation;
 the daemon restarts unpaired.
 
+## Required phone setup
+
+- **Disable child process restrictions** (Developer options → Apps):
+  Android's phantom-process killer caps app child processes (32
+  system-wide); the PRoot tree plus `system.run` children — and later
+  Gradle — will exceed it and get SIGKILLed, possibly mid token-rotation.
+  The toggle persists across reboot while Developer options stay enabled.
+- **Battery Unrestricted** for Operit2 Debug, notifications allowed.
+  The supervisor also holds a Wi-Fi lock while running. Even so, Doze may
+  suspend the daemon's connection on battery/screen-off; it reconnects
+  with backoff, and queued commands from a dropped session are cancelled,
+  never retried. Plugged-in is the reliable mode.
+- Stop grace is 10 s so a token rotation in flight can save its pair
+  before force-kill (upstream `ROTATION_STOP_WAIT_S`).
+
 ## Acceptance test (Pixel)
 
 1. Install the CI debug APK (`app.operit.debug`, alongside existing
