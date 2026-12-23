@@ -1,4 +1,5 @@
 import { config, memoryPath, type MemoryJob } from "./config";
+import { format } from "./lang";
 
 let running = false;
 
@@ -87,7 +88,7 @@ export async function runMemoryJob(): Promise<void> {
             const message = error instanceof Error ? error.message : String(error);
             settings.jobs = settings.jobs.map(item => item.id === job.id ? { ...item, error: message } : item);
             await PluginConfig.flush(settings);
-            await Tools.System.toast("编程记忆总结失败：" + message + "。可在编程套装设置中重试。");
+            await Tools.System.toast(format("memorySummaryFailed", message));
         }
     } finally { running = false; }
 }
