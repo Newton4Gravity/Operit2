@@ -353,9 +353,68 @@ build_busybox() {
     local arch
     arch="$(busybox_arch_for_abi "$abi")"
 
+    # Pin the NDK sysroot explicitly and verify clang can find its own
+    # resource headers (stddef.h) before building. On the GitHub Ubuntu
+    # runner the wrapper's default header search failed with
+    # "include/libbb.h:17: fatal error: 'stddef.h' file not found" even
+    # though the same script works on Fedora WSL; BusyBox adds no
+    # -nostdinc and treats an empty CONFIG_SYSROOT as unset, so the
+    # failure is in the toolchain's default search paths. An explicit
+    # --sysroot (via CONFIG_SYSROOT) plus, if needed, -I for the clang
+    # resource include dir makes the search deterministic.
+    local sysroot="$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+    local extra_cflags="-D__ANDROID__ -DANDROID"
+    local resource_dir
+    resource_dir="$("$cc" -print-resource-dir)"
+    echo "busybox cc: $cc"
+    "$cc" --version | head -n 1
+    echo "clang resource dir: $resource_dir"
+    echo "ndk sysroot: $sysroot"
+    if [ ! -f "$resource_dir/include/stddef.h" ]; then
+        local found_stddef
+        found_stddef="$(find "$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/lib/clang" -path '*/include/stddef.h' -print -quit 2>/dev/null || true)"
+        if [ -n "$found_stddef" ]; then
+            extra_cflags="$extra_cflags -I$(dirname "$found_stddef")"
+            echo "stddef.h missing from resource dir; adding -I$(dirname "$found_stddef")"
+        else
+            echo "stddef.h not found under NDK clang lib dir" >&2
+        fi
+    fi
+    # Fail fast with a clear probe instead of deep inside the build.
+    printf '#include <stddef.h>\n' | "$cc" --sysroot="$sysroot" $extra_cflags -E -x c - >/dev/null
+    echo "stddef.h probe: ok"
+
     rm -rf "$out_dir"
     mkdir -p "$out_dir"
 
+    # BusyBox 1.38 android2_defconfig/trylink inject AOSP-style link flags
+    # (CFI/LTO/HWASan/ICF, --sort-section/--sort-common) that the NDK clang
+    # driver rejects as unknown arguments at LINK busybox_unstripped.
+    # Filter exactly those tokens through a CC wrapper; compile and link
+    # otherwise use the real compiler unchanged.
+    local real_cc="$cc"
+    local cc_wrapper="$out_dir/cc-filter.sh"
+    cat > "$cc_wrapper" <<EOF
+#!/usr/bin/env bash
+args=()
+for arg in "\$@"; do
+    case "\$arg" in
+        -Wl,--sort-section,alignment|-Wl,--sort-common|-Wl,--icf=all|\
+        -fwhole-program-vtables|-fsanitize=cfi|-fsanitize-cfi-cross-dso|\
+        -fsanitize-cfi-icall-generalize-pointers|-Wl,--lto-O2|\
+        -Wl,--plugin-opt=-import-instr-limit=5|\
+        -Wl,-mllvm,-import-instr-limit=5|-Wl,-mllvm,-hwasan-globals=0)
+            ;;
+        *) args+=("\$arg") ;;
+    esac
+done
+exec "$real_cc" "\${args[@]}"
+EOF
+    chmod +x "$cc_wrapper"
+    cc="$cc_wrapper"
+
+    env -u CFLAGS -u CPPFLAGS -u CXXFLAGS -u LDFLAGS \
+        -u EXTRA_CFLAGS -u EXTRA_LDFLAGS -u EXTRA_LDLIBS \
     make -C "$busybox_src" O="$out_dir" android2_defconfig \
         ARCH="$arch" \
         CROSS_COMPILE= \
@@ -367,9 +426,10 @@ build_busybox() {
         OBJDUMP="$toolchain_dir/llvm-objdump" \
         HOSTCC=gcc
     set_config_value "$out_dir/.config" "CONFIG_CROSS_COMPILER_PREFIX" '""'
-    set_config_value "$out_dir/.config" "CONFIG_EXTRA_CFLAGS" '"-D__ANDROID__ -DANDROID"'
+    set_config_value "$out_dir/.config" "CONFIG_EXTRA_CFLAGS" "\"$extra_cflags\""
     set_config_value "$out_dir/.config" "CONFIG_EXTRA_LDFLAGS" '"-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"'
-    set_config_value "$out_dir/.config" "CONFIG_SYSROOT" '""'
+    set_config_value "$out_dir/.config" "CONFIG_EXTRA_LDLIBS" '""'
+    set_config_value "$out_dir/.config" "CONFIG_SYSROOT" "\"$sysroot\""
     set_config_value "$out_dir/.config" "CONFIG_PREFIX" "\"$out_dir/install\""
     set_config_value "$out_dir/.config" "CONFIG_PIE" "y"
     set_config_value "$out_dir/.config" "CONFIG_USE_BB_CRYPT" "y"
@@ -383,7 +443,9 @@ build_busybox() {
     set_config_disabled "$out_dir/.config" "CONFIG_TC"
 
     set +o pipefail
-    yes "" | make -C "$busybox_src" O="$out_dir" oldconfig \
+    yes "" | env -u CFLAGS -u CPPFLAGS -u CXXFLAGS -u LDFLAGS \
+        -u EXTRA_CFLAGS -u EXTRA_LDFLAGS -u EXTRA_LDLIBS \
+        make -C "$busybox_src" O="$out_dir" oldconfig \
         ARCH="$arch" \
         CROSS_COMPILE= \
         CC="$cc" \
@@ -396,6 +458,9 @@ build_busybox() {
     oldconfig_status="${PIPESTATUS[1]}"
     set -o pipefail
     test "$oldconfig_status" -eq 0
+    grep -E '^CONFIG_(EXTRA_|SYSROOT|PIE)' "$out_dir/.config" || true
+    env -u CFLAGS -u CPPFLAGS -u CXXFLAGS -u LDFLAGS \
+        -u EXTRA_CFLAGS -u EXTRA_LDFLAGS -u EXTRA_LDLIBS \
     make -C "$busybox_src" O="$out_dir" -j"$(nproc)" \
         ARCH="$arch" \
         CROSS_COMPILE= \

@@ -12,6 +12,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../components/SettingsSatinControls.dart';
+import 'DevBoxSettingsPanel.dart';
 import 'TerminalProfilesSettings.dart';
 import 'WorkspaceSettingsSection.dart';
 
@@ -203,6 +204,7 @@ class _WorkspaceSettingsPanelState extends State<WorkspaceSettingsPanel> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
               children: <Widget>[
                 TerminalProfilesSettings(clients: widget.clients),
+                const DevBoxSettingsPanel(),
                 if (isWide)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
