@@ -115,7 +115,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   /** Resolves Git's native root through the runtime mapper instead of removing VFS segments. */
   async function filePath(file: ReviewFile): Promise<string> {
     if (source === 'lastTurn') return (await resolveResource(workspace ?? '', file.path)).vfsPath;
-    if (workspace === null || workspace === '') throw new Error('当前对话未绑定工作区');
+    if (workspace === null || workspace === '') throw new Error(t('noWorkspaceBound'));
     const gitFile = file as GitFile;
     return (await resolvePath(join(gitFile.root, file.path), true, gitFile.workspace)).vfsPath;
   }

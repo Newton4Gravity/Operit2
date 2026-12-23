@@ -1,4 +1,5 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v200/compose-dsl";
+import { format, text as t } from "./lang.js";
 
 type SettingsAction = "read" | "save" | "retry";
 
@@ -37,8 +38,8 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
                 setMemory(result.memoryEnabled);
             }
             setSnapshot(result);
-            if (action === "save") setNotice("设置已保存。");
-            if (action === "retry") setNotice("已将失败的总结重新加入队列。");
+            if (action === "save") setNotice(t("settingsSaved"));
+            if (action === "retry") setNotice(t("summariesRequeued"));
         } catch (error) {
             setRequestError(error instanceof Error ? error.message : String(error));
         } finally {
@@ -67,7 +68,7 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
 
     const content: ComposeNode[] = [
         UI.Text({
-            text: "启用编程套装期间，角色卡、角色记忆及依赖角色卡的插件会暂停。停用后按原有设置恢复。",
+            text: t("suspendedNotice"),
             style: "bodyMedium",
             color: colors.onSurfaceVariant,
         }),
@@ -77,8 +78,8 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
         const hasChanges = prompt !== snapshot.prompt || memory !== snapshot.memoryEnabled;
         content.push(
             section([
-                UI.Text({ text: "编程提示词", style: "titleMedium", color: colors.onSurface }),
-                UI.Text({ text: "工作区的 AGENTS.md 会自动加入。", style: "bodySmall", color: colors.onSurfaceVariant }),
+                UI.Text({ text: t("codingPrompt"), style: "titleMedium", color: colors.onSurface }),
+                UI.Text({ text: t("agentsMdNotice"), style: "bodySmall", color: colors.onSurfaceVariant }),
                 UI.TextField({
                     key: "coding-prompt-editor",
                     fillMaxWidth: true,
@@ -100,19 +101,19 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
             section([
                 UI.Row({ fillMaxWidth: true, spacing: 12, verticalAlignment: "center" }, [
                     UI.Column({ weight: 1, spacing: 4 }, [
-                        UI.Text({ text: "项目记忆", style: "titleMedium", color: colors.onSurface }),
-                        UI.Text({ text: "在后台追加对话总结", style: "bodySmall", color: colors.onSurfaceVariant }),
+                        UI.Text({ text: t("projectMemory"), style: "titleMedium", color: colors.onSurface }),
+                        UI.Text({ text: t("projectMemorySubtitle"), style: "bodySmall", color: colors.onSurfaceVariant }),
                     ]),
                     UI.Switch({ checked: memory, onCheckedChange: setMemory }),
                 ]),
                 UI.Text({
-                    text: "总结追加到项目或对话产出目录的 .operit/coding-memory.md。AI 按需搜索，记忆不会自动载入。",
+                    text: t("projectMemoryDescription"),
                     style: "bodyMedium",
                     color: colors.onSurfaceVariant,
                 }),
                 UI.Divider({ color: colors.outlineVariant }),
                 UI.Text({
-                    text: `队列 ${snapshot.pending} 项 · 失败 ${snapshot.errors.length} 项`,
+                    text: format("queueStatus", snapshot.pending, snapshot.errors.length),
                     style: "labelMedium",
                     color: colors.onSurfaceVariant,
                 }),
@@ -120,18 +121,18 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
                 ...(snapshot.errors.length > 0 ? [UI.OutlinedButton({
                     enabled: !busy,
                     onClick: () => request("retry"),
-                }, UI.Text({ text: activeAction === "retry" ? "正在重试…" : "重试失败总结", inheritStyle: true }))] : []),
+                }, UI.Text({ text: activeAction === "retry" ? t("retrying") : t("retryFailedSummaries"), inheritStyle: true }))] : []),
             ]),
             UI.FlowRow({ fillMaxWidth: true, spacing: 12, runSpacing: 6, itemVerticalAlignment: "center" }, [
                 UI.Button({
                     enabled: !busy && hasChanges,
                     onClick: () => request("save"),
-                }, UI.Text({ text: activeAction === "save" ? "正在保存…" : "保存设置", inheritStyle: true })),
-                ...(hasChanges ? [UI.Text({ text: "有未保存的修改", style: "bodySmall", color: colors.onSurfaceVariant })] : []),
+                }, UI.Text({ text: activeAction === "save" ? t("saving") : t("saveSettings"), inheritStyle: true })),
+                ...(hasChanges ? [UI.Text({ text: t("unsavedChanges"), style: "bodySmall", color: colors.onSurfaceVariant })] : []),
             ]),
         );
     } else if (requestError === "") {
-        content.push(UI.Text({ text: "正在加载设置…", style: "bodyMedium", color: colors.onSurfaceVariant }));
+        content.push(UI.Text({ text: t("loadingSettings"), style: "bodyMedium", color: colors.onSurfaceVariant }));
     }
 
     if (notice !== "") {
@@ -141,7 +142,7 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
         content.push(UI.Text({ text: requestError, style: "bodyMedium", color: colors.error }));
         if (snapshot === null) {
             content.push(UI.OutlinedButton({ onClick: () => request("read") },
-                UI.Text({ text: "重新加载", inheritStyle: true })));
+                UI.Text({ text: t("reload"), inheritStyle: true })));
         }
     }
 
