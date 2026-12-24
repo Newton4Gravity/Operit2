@@ -284,6 +284,11 @@ class DevBoxSupervisor private constructor(context: Context) {
         val internalRoot = appContext.filesDir
         val runtimeRoot = File(internalRoot, "runtime")
         val workspaceRoot = File(internalRoot, "workspaces")
+        // Android points the app process TMPDIR at cacheDir, which may not
+        // exist until something creates it; guest mktemp (ca-certificates
+        // postinst) then fails and cascades through python3-venv.
+        val cacheRoot = appContext.cacheDir
+        cacheRoot.mkdirs()
         runtimeRoot.mkdirs()
         workspaceRoot.mkdirs()
         stateDir.mkdirs()
@@ -293,6 +298,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         // mirroring ensureRootfsAbsolutePath in the Rust builder.
         for (absolute in listOf(
             internalRoot.absolutePath,
+            cacheRoot.absolutePath,
             runtimeRoot.absolutePath,
             workspaceRoot.absolutePath,
             "/data/local/tmp",
@@ -320,6 +326,7 @@ class DevBoxSupervisor private constructor(context: Context) {
             "-b", "/storage",
             "-b", "/data/local/tmp:/data/local/tmp",
             "-b", "${internalRoot.absolutePath}:${internalRoot.absolutePath}",
+            "-b", "${cacheRoot.absolutePath}:${cacheRoot.absolutePath}",
             "-b", "${runtimeRoot.absolutePath}:${runtimeRoot.absolutePath}",
             "-b", "${workspaceRoot.absolutePath}:${workspaceRoot.absolutePath}",
             "-w", "/root",
@@ -331,6 +338,9 @@ class DevBoxSupervisor private constructor(context: Context) {
             .directory(paths.runtimeDir)
         val env = builder.environment()
         env["PROOT_TMP_DIR"] = paths.tmpDir.absolutePath
+        // Do not inherit the app TMPDIR (cacheDir): point guest mktemp at
+        // the runtime tmp dir, which exists and is bound via filesDir.
+        env["TMPDIR"] = paths.tmpDir.absolutePath
         env["PROOT_LOADER"] = paths.loader.absolutePath
         env.remove("PROOT_NO_SECCOMP")
         env["LD_LIBRARY_PATH"] = ""
@@ -761,6 +771,14 @@ class DevBoxSupervisor private constructor(context: Context) {
             #!/bin/bash
             set -u
             export PYTHONUNBUFFERED=1
+            # mktemp needs TMPDIR to exist (ca-certificates postinst fails
+            # without it); fall back to /tmp if it cannot be created.
+            if [ -n "${'$'}{TMPDIR:-}" ]; then
+              mkdir -p "${'$'}TMPDIR" 2>/dev/null || export TMPDIR=/tmp
+            else
+              export TMPDIR=/tmp
+            fi
+            mkdir -p "${'$'}TMPDIR" /tmp 2>/dev/null || true
             VENV=/opt/musegadget-venv
             SDK_DIR=/opt/muse-gadget-sdk
             SDK_COMMIT=$SDK_COMMIT
