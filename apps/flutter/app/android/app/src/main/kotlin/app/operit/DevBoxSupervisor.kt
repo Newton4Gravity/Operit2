@@ -671,32 +671,85 @@ class DevBoxSupervisor private constructor(context: Context) {
      */
     private fun terminate(child: Process?) {
         if (child == null) return
-        destroyTree(child, forcibly = false)
+        // Snapshot the tree now: once the PRoot root dies, grandchildren
+        // are reparented and can no longer be found by ancestry.
+        val treePids = collectTreePids()
+        destroyTree(child, treePids, forcibly = false)
         executor.schedule({
-            destroyTree(child, forcibly = true)
+            destroyTree(child, treePids, forcibly = true)
         }, TERMINATE_GRACE_SECONDS, TimeUnit.SECONDS)
     }
 
-    private fun destroyTree(child: Process, forcibly: Boolean) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                // Descendants first, so nothing is reparented and lost.
-                child.toHandle().descendants().forEach { handle ->
-                    try {
-                        if (forcibly) handle.destroyForcibly() else handle.destroy()
-                    } catch (error: Throwable) {
-                        Log.w(TAG, "Dev Box descendant destroy failed", error)
-                    }
+    private fun destroyTree(child: Process, treePids: List<Int>, forcibly: Boolean) {
+        // Android has no ProcessHandle/destroyForcibly (Java 9 desktop API);
+        // signal the tree by pid instead, deepest first so nothing is
+        // reparented and lost. SIGTERM first, SIGKILL after the grace.
+        val signal = if (forcibly) OsConstants.SIGKILL else OsConstants.SIGTERM
+        for (pid in treePids) {
+            try {
+                Os.kill(pid, signal)
+            } catch (error: ErrnoException) {
+                // Already exited (ESRCH) is the expected common case.
+                if (error.errno != OsConstants.ESRCH) {
+                    Log.w(TAG, "Dev Box kill pid=$pid signal=$signal failed", error)
                 }
+            } catch (error: Throwable) {
+                Log.w(TAG, "Dev Box kill pid=$pid signal=$signal failed", error)
             }
-            if (forcibly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                child.destroyForcibly()
-            } else {
-                child.destroy()
-            }
+        }
+        try {
+            child.destroy()
         } catch (error: Throwable) {
             Log.w(TAG, "Dev Box child destroy failed", error)
         }
+    }
+
+    /**
+     * Pids of the PRoot child and all its descendants, deepest first.
+     * The child is a direct child of this app process; identify it among
+     * our children by its bootstrap argv so other app children are never
+     * signalled. /proc is readable for same-uid processes.
+     */
+    private fun collectTreePids(): List<Int> {
+        val parentByPid = HashMap<Int, Int>()
+        val cmdlineByPid = HashMap<Int, String>()
+        val procEntries = File("/proc").listFiles() ?: return emptyList()
+        for (entry in procEntries) {
+            val pid = entry.name.toIntOrNull() ?: continue
+            try {
+                // stat: pid (comm) state ppid ... — comm may contain
+                // spaces/parens, so parse fields after the last ')'.
+                val stat = File(entry, "stat").readText(Charsets.UTF_8)
+                val fields = stat.substringAfterLast(')').trim().split(' ')
+                // fields[0] = state, fields[1] = ppid
+                parentByPid[pid] = fields[1].toInt()
+                cmdlineByPid[pid] = File(entry, "cmdline")
+                    .readBytes().toString(Charsets.UTF_8)
+            } catch (error: Throwable) {
+                // Process exited mid-scan; skip it.
+            }
+        }
+        val myPid = Os.getpid()
+        val roots = parentByPid.entries
+            .filter { (pid, ppid) ->
+                ppid == myPid &&
+                    (cmdlineByPid[pid]?.contains(BOOTSTRAP_SCRIPT_NAME) == true)
+            }
+            .map { it.key }
+        if (roots.isEmpty()) return emptyList()
+        val childrenByParent = HashMap<Int, MutableList<Int>>()
+        for ((pid, ppid) in parentByPid) {
+            childrenByParent.getOrPut(ppid) { mutableListOf() }.add(pid)
+        }
+        // Breadth-first from the roots, then reverse so leaves die first.
+        val ordered = mutableListOf<Int>()
+        ordered.addAll(roots)
+        var index = 0
+        while (index < ordered.size) {
+            childrenByParent[ordered[index]]?.let { ordered.addAll(it) }
+            index++
+        }
+        return ordered.reversed()
     }
 
     private fun recordErrorLocked(message: String) {
@@ -751,6 +804,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         private const val BOOTSTRAP_POLL_SECONDS = 5L
         private const val SDK_COMMIT = "dfff3ea5e2b97b493b0b6495cb290dd2221662ed"
         private const val EXIT_CONFIG = 78
+        private const val BOOTSTRAP_SCRIPT_NAME = "bootstrap.sh"
         private const val MODE_0700 = 0x1C0
         private const val MODE_0600 = 0x180
         private const val MODE_MASK = 0x1FF
