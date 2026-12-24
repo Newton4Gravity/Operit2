@@ -110,9 +110,32 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
     if (files.isEmpty) {
       setState(() {
         _error =
-            'Pick identity.json, pairing.json, and/or sdk_token from the '
-            'pairing machine export.';
+            'Pick identity.json, pairing.json, and sdk_token together '
+            'from the pairing machine export.';
       });
+      return;
+    }
+    final missing = _stateFileNames.difference(files.keys.toSet());
+    if (missing.isNotEmpty) {
+      // Partial state (e.g. token only) cannot pair; make the user say so
+      // instead of landing it silently; the native side rejects it too.
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Incomplete pairing state'),
+          content: Text(
+            'Missing: ${missing.join(', ')}. All three files '
+            '(identity.json, pairing.json, sdk_token) must be imported '
+            'together to pair. Pick the complete export instead.',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
       return;
     }
     await _run(() => widget.channel.importState(files));
@@ -188,13 +211,20 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
     final nodeId = _status['nodeId'];
     final hasIdentity = _status['hasIdentity'] == true;
     final hasSdkToken = _status['hasSdkToken'] == true;
+    final hasPairing = _status['hasPairing'] == true;
+    final bootstrapInProgress = _status['bootstrapInProgress'] == true;
     final rootfsPath = _status['rootfsPath'];
 
     final pairingText = paired
         ? 'Paired${nodeId != null ? ' as $nodeId' : ''}'
-        : 'Not paired'
-            '${hasIdentity ? ' · identity present' : ''}'
-            '${hasSdkToken ? ' · SDK token present' : ''}';
+        : 'Not paired';
+    String presence(String name, bool present) =>
+        '$name: ${present ? 'present' : 'missing'}';
+    final stateFilesText = <String>[
+      presence('identity.json', hasIdentity),
+      presence('pairing.json', hasPairing),
+      presence('sdk_token', hasSdkToken),
+    ].join(' · ');
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -238,6 +268,13 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
               onChanged: _busy ? null : _setRunning,
             ),
             Text(pairingText),
+            Text(stateFilesText, style: const TextStyle(fontSize: 12)),
+            if (bootstrapInProgress)
+              const Text(
+                'Installing musegadget (first run) — state changes apply '
+                'when it finishes; do not force-stop the app.',
+                style: TextStyle(fontSize: 12),
+              ),
             if (rootfsPath != null)
               Text(
                 'Rootfs: $rootfsPath',
