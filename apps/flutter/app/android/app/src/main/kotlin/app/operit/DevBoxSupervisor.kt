@@ -386,8 +386,11 @@ class DevBoxSupervisor private constructor(context: Context) {
         }
         val distributions = File(appContext.filesDir, "android-runtime/distributions")
         val candidates = distributions.listFiles()
-            ?.filter { it.isDirectory && ROOTFS_DIR_REGEX.matches(it.name) }
-            ?.sortedBy { it.name }
+            ?.filter { candidate: File ->
+                candidate.isDirectory() &&
+                    ROOTFS_DIR_REGEX.matches(candidate.getName())
+            }
+            ?.sortedBy { candidate: File -> candidate.getName() }
             .orEmpty()
         val ubuntu = candidates.firstOrNull { isUbuntuRootfs(it) }
             ?: throw PreflightException(
@@ -748,7 +751,8 @@ class DevBoxSupervisor private constructor(context: Context) {
      */
     private fun procStartTime(pid: Int): Long? {
         return try {
-            val stat = File("/proc/$pid/stat").readText(Charsets.UTF_8)
+            val stat = java.io.FileInputStream(File("/proc/$pid/stat"))
+                .use { input -> String(input.readBytes(), Charsets.UTF_8) }
             // Fields after the last ')': [0]=state (field 3), so field 22
             // is index 19. comm may contain spaces/parens.
             val fields = stat.substringAfterLast(')').trim().split(' ')
@@ -768,17 +772,21 @@ class DevBoxSupervisor private constructor(context: Context) {
         val parentByPid = HashMap<Int, Int>()
         val cmdlineByPid = HashMap<Int, String>()
         val procEntries = File("/proc").listFiles() ?: return emptyList()
-        for (entry in procEntries) {
-            val pid = entry.name.toIntOrNull() ?: continue
+        for (entry: File in procEntries) {
+            val pid = entry.getName().toIntOrNull() ?: continue
             try {
                 // stat: pid (comm) state ppid ... — comm may contain
                 // spaces/parens, so parse fields after the last ')'.
-                val stat = File(entry, "stat").readText(Charsets.UTF_8)
+                val stat = java.io.FileInputStream(File(entry, "stat"))
+                    .use { input -> String(input.readBytes(), Charsets.UTF_8) }
                 val fields = stat.substringAfterLast(')').trim().split(' ')
                 // fields[0] = state, fields[1] = ppid
                 parentByPid[pid] = fields[1].toInt()
-                cmdlineByPid[pid] = File(entry, "cmdline")
-                    .readBytes().toString(Charsets.UTF_8)
+                cmdlineByPid[pid] =
+                    java.io.FileInputStream(File(entry, "cmdline"))
+                        .use { input ->
+                            String(input.readBytes(), Charsets.UTF_8)
+                        }
             } catch (error: Throwable) {
                 // Process exited mid-scan; skip it.
             }
