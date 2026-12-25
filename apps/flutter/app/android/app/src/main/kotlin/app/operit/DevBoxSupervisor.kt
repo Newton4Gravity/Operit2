@@ -127,9 +127,21 @@ class DevBoxSupervisor private constructor(context: Context) {
      * it is running so a new identity takes effect cleanly.
      */
     fun importState(files: Map<String, ByteArray>): Map<String, Any?> {
-        require(files.keys == STATE_FILE_NAMES) {
-            val missing = (STATE_FILE_NAMES - files.keys).sorted().joinToString(", ")
-            "pairing state import needs all three files together; missing: $missing"
+        // Two complete routes: all three files together, or the two JSON
+        // files when an SDK token was already pasted locally (retained
+        // as-is). Any other subset is partial state and rejected.
+        val retainedToken = File(stateDir, "sdk_token")
+        val twoJsonWithLocalToken = files.keys == JSON_STATE_FILE_NAMES &&
+            retainedToken.isFile && retainedToken.length() > 0 &&
+            SDK_TOKEN_REGEX.matches(
+                retainedToken.readText(Charsets.UTF_8).trim(),
+            )
+        require(files.keys == STATE_FILE_NAMES || twoJsonWithLocalToken) {
+            val missing = (STATE_FILE_NAMES - files.keys).sorted()
+                .joinToString(", ")
+            "pairing state import needs all three files together (or " +
+                "identity.json + pairing.json after pasting the SDK token); " +
+                "missing: $missing"
         }
         for ((name, bytes) in files) {
             require(name in STATE_FILE_NAMES) { "unexpected state file: $name" }
@@ -155,7 +167,15 @@ class DevBoxSupervisor private constructor(context: Context) {
             for ((name, bytes) in files) {
                 writeStateFileLocked(name, bytes)
             }
-            appendLogLocked("devbox state imported: ${files.keys.sorted().joinToString(", ")}")
+            val retained = if (twoJsonWithLocalToken) {
+                " (retained locally pasted sdk_token)"
+            } else {
+                ""
+            }
+            appendLogLocked(
+                "devbox state imported: " +
+                    "${files.keys.sorted().joinToString(", ")}$retained",
+            )
             restartChildIfRunningLocked()
         }
         return status()
@@ -680,12 +700,29 @@ class DevBoxSupervisor private constructor(context: Context) {
         }, TERMINATE_GRACE_SECONDS, TimeUnit.SECONDS)
     }
 
-    private fun destroyTree(child: Process, treePids: List<Int>, forcibly: Boolean) {
+    /** A pid plus its /proc start time, so identity can be revalidated. */
+    private class TreePid(val pid: Int, val startTime: Long?)
+
+    private fun destroyTree(
+        child: Process,
+        treePids: List<TreePid>,
+        forcibly: Boolean,
+    ) {
         // Android has no ProcessHandle/destroyForcibly (Java 9 desktop API);
         // signal the tree by pid instead, deepest first so nothing is
         // reparented and lost. SIGTERM first, SIGKILL after the grace.
         val signal = if (forcibly) OsConstants.SIGKILL else OsConstants.SIGTERM
-        for (pid in treePids) {
+        for (treePid in treePids) {
+            val pid = treePid.pid
+            if (forcibly &&
+                (treePid.startTime == null ||
+                    procStartTime(pid) != treePid.startTime)
+            ) {
+                // Exited during the grace (or its pid was reused by an
+                // unrelated process): never SIGKILL a pid whose identity
+                // no longer matches the snapshot.
+                continue
+            }
             try {
                 Os.kill(pid, signal)
             } catch (error: ErrnoException) {
@@ -705,12 +742,29 @@ class DevBoxSupervisor private constructor(context: Context) {
     }
 
     /**
+     * /proc/<pid>/stat field 22 (starttime, clock ticks since boot).
+     * Together with the pid it identifies one process incarnation; a
+     * reused pid has a different start time. Null if gone/unreadable.
+     */
+    private fun procStartTime(pid: Int): Long? {
+        return try {
+            val stat = File("/proc/$pid/stat").readText(Charsets.UTF_8)
+            // Fields after the last ')': [0]=state (field 3), so field 22
+            // is index 19. comm may contain spaces/parens.
+            val fields = stat.substringAfterLast(')').trim().split(' ')
+            fields.getOrNull(19)?.toLongOrNull()
+        } catch (error: Throwable) {
+            null
+        }
+    }
+
+    /**
      * Pids of the PRoot child and all its descendants, deepest first.
      * The child is a direct child of this app process; identify it among
      * our children by its bootstrap argv so other app children are never
      * signalled. /proc is readable for same-uid processes.
      */
-    private fun collectTreePids(): List<Int> {
+    private fun collectTreePids(): List<TreePid> {
         val parentByPid = HashMap<Int, Int>()
         val cmdlineByPid = HashMap<Int, String>()
         val procEntries = File("/proc").listFiles() ?: return emptyList()
@@ -749,7 +803,7 @@ class DevBoxSupervisor private constructor(context: Context) {
             childrenByParent[ordered[index]]?.let { ordered.addAll(it) }
             index++
         }
-        return ordered.reversed()
+        return ordered.reversed().map { TreePid(it, procStartTime(it)) }
     }
 
     private fun recordErrorLocked(message: String) {
@@ -810,6 +864,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         private const val MODE_MASK = 0x1FF
 
         private val STATE_FILE_NAMES = setOf("identity.json", "pairing.json", "sdk_token")
+        private val JSON_STATE_FILE_NAMES = setOf("identity.json", "pairing.json")
         private val ROOTFS_DIR_REGEX = Regex("^rootfs_[0-9a-fA-F]{32}$")
         // 43-char base64url of 32 bytes: the final character encodes only
         // 4 bits, so its low 2 bits must be zero (canonical form the SDK
