@@ -321,6 +321,17 @@ class OperitCoreService : Service() {
     }
 
 
+    /**
+     * Task swipe-away must not stop the Dev Box daemon: the service is
+     * stopWithTask=false, but some OEM builds still tear down services
+     * on task removal. Re-assert desired state instead of dying quietly.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "onTaskRemoved; keeping core/devbox running")
+        DevBoxSupervisor.get(applicationContext).ensureRunningIfDesired()
+        super.onTaskRemoved(rootIntent)
+    }
+
     /** Exposes no binder because Flutter communicates through its platform channel. */
 
     override fun onBind(intent: Intent?): IBinder? = null

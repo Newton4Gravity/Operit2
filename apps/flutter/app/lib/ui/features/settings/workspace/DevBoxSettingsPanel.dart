@@ -1,5 +1,7 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
@@ -18,7 +20,8 @@ class DevBoxSettingsPanel extends StatefulWidget {
   State<DevBoxSettingsPanel> createState() => _DevBoxSettingsPanelState();
 }
 
-class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
+class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel>
+    with WidgetsBindingObserver {
   // Mirrors the native MAX_STATE_FILE_BYTES limit in DevBoxSupervisor.
   static const int _maxStateFileBytes = 1024 * 1024;
 
@@ -32,11 +35,66 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
   String _logs = '';
   bool _busy = false;
   String? _error;
+  Timer? _pollTimer;
+  bool _polling = false;
+  bool _appVisible = true;
+  final ScrollController _logScroll = ScrollController();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _refresh();
+    // Live log tail: poll while the panel is mounted and the app is in
+    // the foreground; paused in background/dispose to avoid wakeups.
+    _pollTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _poll(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _logScroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appVisible = state == AppLifecycleState.resumed;
+    if (_appVisible) _poll();
+  }
+
+  Future<void> _poll() async {
+    if (!_appVisible || _polling || _busy || !mounted) return;
+    _polling = true;
+    try {
+      final status = await widget.channel.status();
+      final logs = await widget.channel.logs();
+      if (!mounted) return;
+      final wasPinned = !_logScroll.hasClients ||
+          _logScroll.position.pixels >=
+              _logScroll.position.maxScrollExtent - 24;
+      if (logs != _logs || status.toString() != _status.toString()) {
+        setState(() {
+          _status = status;
+          _logs = logs;
+        });
+        if (wasPinned) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_logScroll.hasClients) {
+              _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
+            }
+          });
+        }
+      }
+    } catch (_) {
+      // Transient channel errors during engine restart: next poll retries.
+    } finally {
+      _polling = false;
+    }
   }
 
   Future<void> _refresh() async {
@@ -213,6 +271,8 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
     final hasSdkToken = _status['hasSdkToken'] == true;
     final hasPairing = _status['hasPairing'] == true;
     final bootstrapInProgress = _status['bootstrapInProgress'] == true;
+    final batteryUnrestricted =
+        _status['batteryOptimizationIgnored'] == true;
     final rootfsPath = _status['rootfsPath'];
 
     final pairingText = paired
@@ -275,6 +335,13 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
                 'when it finishes; do not force-stop the app.',
                 style: TextStyle(fontSize: 12),
               ),
+            if (desiredRunning && !batteryUnrestricted)
+              const Text(
+                'Battery optimization is on for this app — Android may '
+                'kill the daemon in the background. Set Operit battery '
+                'to Unrestricted in system settings.',
+                style: TextStyle(fontSize: 12),
+              ),
             if (rootfsPath != null)
               Text(
                 'Rootfs: $rootfsPath',
@@ -308,7 +375,7 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
               ),
             const SizedBox(height: 8),
             const Text(
-              'Log tail',
+              'Log tail (live)',
               style: TextStyle(fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 4),
@@ -321,7 +388,7 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: SingleChildScrollView(
-                reverse: true,
+                controller: _logScroll,
                 child: SelectableText(
                   _logs.isEmpty ? '(no log yet)' : _logs,
                   style: const TextStyle(fontFamily: 'monospace', fontSize: 11),

@@ -82,6 +82,7 @@ use operit_plugin_sdk::PackageManager::{PackageStateResolver, PluginPackageManag
 use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStoreError};
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_util::AppLogger::AppLogger;
+use operit_util::LocaleUtils::LocaleUtils;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -5113,13 +5114,25 @@ impl RuntimePackageManager {
     }
 
     #[allow(non_snake_case)]
+        /// Package descriptions ship zh+en; resolve in the current language
+    /// instead of hardcoded Chinese. Mirrors AIToolHandler's catalog path.
+    /// Follows system language (saved in-app override not threaded here).
+    #[allow(non_snake_case)]
+    fn useEnglishDescriptions(&self) -> bool {
+        LocaleUtils::getCurrentLanguage(&self.context, "")
+            .map(|language| language.to_ascii_lowercase().starts_with("en"))
+            .unwrap_or(false)
+    }
+
+    #[allow(non_snake_case)]
     fn generatePackageSystemPrompt(&self, toolPackage: &ToolPackage) -> String {
+        let useEnglish = self.useEnglishDescriptions();
         let mut prompt = String::new();
         prompt.push_str(&format!("Using package: {}\n", toolPackage.name));
         prompt.push_str(&format!("Use Time: {}\n", currentLocalDateTime()));
         prompt.push_str(&format!(
             "Description: {}\n\n",
-            toolPackage.description.resolve(false)
+            toolPackage.description.resolve(useEnglish)
         ));
         prompt.push_str("Available tools in this package:\n");
 
@@ -5127,14 +5140,14 @@ impl RuntimePackageManager {
             if tool.advice {
                 prompt.push_str(&format!(
                     "- (advice): {}\n",
-                    tool.description.resolve(false)
+                    tool.description.resolve(useEnglish)
                 ));
             } else {
                 prompt.push_str(&format!(
                     "- {}:{}: {}\n",
                     toolPackage.name,
                     tool.name,
-                    tool.description.resolve(false)
+                    tool.description.resolve(useEnglish)
                 ));
             }
             if !tool.parameters.is_empty() {
@@ -5149,7 +5162,7 @@ impl RuntimePackageManager {
                         "  - {} {}: {}\n",
                         parameter.name,
                         requiredText,
-                        parameter.description.resolve(false)
+                        parameter.description.resolve(useEnglish)
                     ));
                 }
             }
@@ -5230,12 +5243,13 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     fn generateMCPSystemPrompt(&self, toolPackage: &ToolPackage, serverName: &str) -> String {
+        let useEnglish = self.useEnglishDescriptions();
         let mut prompt = String::new();
         prompt.push_str(&format!("Using MCP server: {}\n", serverName));
         prompt.push_str(&format!("Time: {}\n", currentLocalDateTime()));
         prompt.push_str(&format!(
             "Description: {}\n\n",
-            toolPackage.description.resolve(false)
+            toolPackage.description.resolve(useEnglish)
         ));
         prompt.push_str("Available tools:\n");
 
@@ -5244,7 +5258,7 @@ impl RuntimePackageManager {
                 "- {}:{}: {}\n",
                 serverName,
                 tool.name,
-                tool.description.resolve(false)
+                tool.description.resolve(useEnglish)
             ));
             if !tool.parameters.is_empty() {
                 prompt.push_str("  Parameters:\n");
@@ -5258,7 +5272,7 @@ impl RuntimePackageManager {
                         "  - {} {}: {}\n",
                         parameter.name,
                         requiredText,
-                        parameter.description.resolve(false)
+                        parameter.description.resolve(useEnglish)
                     ));
                 }
             }
