@@ -55,6 +55,7 @@ class DevBoxSupervisor private constructor(context: Context) {
     private var lastError: String? = prefs.getString(KEY_LAST_ERROR, null)
     private var rootfsPath: String? = prefs.getString(KEY_ROOTFS_PATH, null)
     private var wifiLock: WifiManager.WifiLock? = null
+    private var restartDeferredForBootstrap: Boolean = false
 
     fun isDesiredRunning(): Boolean = prefs.getBoolean(KEY_DESIRED_RUNNING, false)
 
@@ -126,7 +127,10 @@ class DevBoxSupervisor private constructor(context: Context) {
      * it is running so a new identity takes effect cleanly.
      */
     fun importState(files: Map<String, ByteArray>): Map<String, Any?> {
-        require(files.isNotEmpty()) { "no state files supplied" }
+        require(files.keys == STATE_FILE_NAMES) {
+            val missing = (STATE_FILE_NAMES - files.keys).sorted().joinToString(", ")
+            "pairing state import needs all three files together; missing: $missing"
+        }
         for ((name, bytes) in files) {
             require(name in STATE_FILE_NAMES) { "unexpected state file: $name" }
             require(bytes.isNotEmpty() && bytes.size <= MAX_STATE_FILE_BYTES) {
@@ -205,6 +209,8 @@ class DevBoxSupervisor private constructor(context: Context) {
                 "paired" to (pairing.isFile && pairing.length() > 0),
                 "nodeId" to nodeId,
                 "hasIdentity" to File(stateDir, "identity.json").isFile,
+                "hasPairing" to File(stateDir, "pairing.json").isFile,
+                "bootstrapInProgress" to isBootstrapInProgressLocked(),
                 "hasSdkToken" to File(stateDir, "sdk_token").isFile,
                 "rootfsPath" to rootfsPath,
                 "stateDir" to stateDir.absolutePath,
@@ -278,6 +284,11 @@ class DevBoxSupervisor private constructor(context: Context) {
         val internalRoot = appContext.filesDir
         val runtimeRoot = File(internalRoot, "runtime")
         val workspaceRoot = File(internalRoot, "workspaces")
+        // Android points the app process TMPDIR at cacheDir, which may not
+        // exist until something creates it; guest mktemp (ca-certificates
+        // postinst) then fails and cascades through python3-venv.
+        val cacheRoot = appContext.cacheDir
+        cacheRoot.mkdirs()
         runtimeRoot.mkdirs()
         workspaceRoot.mkdirs()
         stateDir.mkdirs()
@@ -287,6 +298,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         // mirroring ensureRootfsAbsolutePath in the Rust builder.
         for (absolute in listOf(
             internalRoot.absolutePath,
+            cacheRoot.absolutePath,
             runtimeRoot.absolutePath,
             workspaceRoot.absolutePath,
             "/data/local/tmp",
@@ -314,6 +326,7 @@ class DevBoxSupervisor private constructor(context: Context) {
             "-b", "/storage",
             "-b", "/data/local/tmp:/data/local/tmp",
             "-b", "${internalRoot.absolutePath}:${internalRoot.absolutePath}",
+            "-b", "${cacheRoot.absolutePath}:${cacheRoot.absolutePath}",
             "-b", "${runtimeRoot.absolutePath}:${runtimeRoot.absolutePath}",
             "-b", "${workspaceRoot.absolutePath}:${workspaceRoot.absolutePath}",
             "-w", "/root",
@@ -325,6 +338,9 @@ class DevBoxSupervisor private constructor(context: Context) {
             .directory(paths.runtimeDir)
         val env = builder.environment()
         env["PROOT_TMP_DIR"] = paths.tmpDir.absolutePath
+        // Do not inherit the app TMPDIR (cacheDir): point guest mktemp at
+        // the runtime tmp dir, which exists and is bound via filesDir.
+        env["TMPDIR"] = paths.tmpDir.absolutePath
         env["PROOT_LOADER"] = paths.loader.absolutePath
         env.remove("PROOT_NO_SECCOMP")
         env["LD_LIBRARY_PATH"] = ""
@@ -448,8 +464,35 @@ class DevBoxSupervisor private constructor(context: Context) {
         chmodQuietly(target, MODE_0600)
     }
 
+    /**
+     * True while the guest bootstrap is still installing musegadget (install
+     * marker absent from the rootfs). Bootstrap and daemon are the same
+     * child, so terminating it mid-apt orphans apt/dpkg grandchildren that
+     * keep holding the dpkg lock; state changes must not restart it then.
+     */
+    private fun isBootstrapInProgressLocked(): Boolean {
+        if (process == null) return false
+        val rootfs = rootfsPath ?: return true
+        val marker = File(rootfs, "opt/musegadget-venv/.install-complete-$SDK_COMMIT")
+        return !marker.isFile
+    }
+
     private fun restartChildIfRunningLocked() {
         val child = process ?: return
+        if (isBootstrapInProgressLocked()) {
+            // Files are already written; the daemon reads them when it
+            // starts after bootstrap, and the deferred restart below covers
+            // the case where bootstrap finishes first.
+            if (!restartDeferredForBootstrap) {
+                restartDeferredForBootstrap = true
+                appendLogLocked(
+                    "devbox restart deferred until bootstrap completes " +
+                        "(state files already written)",
+                )
+                scheduleDeferredRestartLocked(child, generation)
+            }
+            return
+        }
         generation++
         cancelPendingRestartLocked()
         process = null
@@ -459,6 +502,25 @@ class DevBoxSupervisor private constructor(context: Context) {
             // never overlap the replacement with the old daemon.
             scheduleRespawnAfterExitLocked(child, generation, RESPAWN_WAIT_POLLS)
         }
+    }
+
+    /** Polls for bootstrap completion, then performs the deferred restart. */
+    private fun scheduleDeferredRestartLocked(child: Process, myGeneration: Long) {
+        executor.schedule({
+            synchronized(lock) {
+                if (generation != myGeneration || process !== child) {
+                    restartDeferredForBootstrap = false
+                    return@synchronized
+                }
+                if (isBootstrapInProgressLocked()) {
+                    scheduleDeferredRestartLocked(child, myGeneration)
+                } else {
+                    restartDeferredForBootstrap = false
+                    appendLogLocked("devbox bootstrap complete; applying deferred restart")
+                    restartChildIfRunningLocked()
+                }
+            }
+        }, BOOTSTRAP_POLL_SECONDS, TimeUnit.SECONDS)
     }
 
     /** Polls until [child] has exited (or the grace period is exhausted). */
@@ -478,13 +540,18 @@ class DevBoxSupervisor private constructor(context: Context) {
                 } catch (error: IllegalThreadStateException) {
                     false
                 }
-                if (exited || pollsLeft <= 0) {
-                    if (!exited) {
-                        appendLogLocked(
-                            "devbox old child still alive after grace; respawning anyway",
-                        )
-                    }
+                if (exited) {
                     requestSpawnLocked()
+                } else if (pollsLeft <= 0) {
+                    // Never overlap a replacement with a live old child: its
+                    // PRoot grandchildren may still hold the dpkg lock.
+                    appendLogLocked(
+                        "devbox old child still alive after grace; " +
+                            "waiting for it to exit before respawning",
+                    )
+                    scheduleRespawnAfterExitLocked(
+                        child, myGeneration, RESPAWN_WAIT_POLLS,
+                    )
                 } else {
                     scheduleRespawnAfterExitLocked(child, myGeneration, pollsLeft - 1)
                 }
@@ -597,24 +664,92 @@ class DevBoxSupervisor private constructor(context: Context) {
         restartFuture = null
     }
 
+    /**
+     * Terminates the child and its whole process tree. PRoot grandchildren
+     * (apt/dpkg during bootstrap, the daemon afterwards) survive a plain
+     * destroy() of the PRoot process and can keep holding the dpkg lock.
+     */
     private fun terminate(child: Process?) {
         if (child == null) return
+        // Snapshot the tree now: once the PRoot root dies, grandchildren
+        // are reparented and can no longer be found by ancestry.
+        val treePids = collectTreePids()
+        destroyTree(child, treePids, forcibly = false)
+        executor.schedule({
+            destroyTree(child, treePids, forcibly = true)
+        }, TERMINATE_GRACE_SECONDS, TimeUnit.SECONDS)
+    }
+
+    private fun destroyTree(child: Process, treePids: List<Int>, forcibly: Boolean) {
+        // Android has no ProcessHandle/destroyForcibly (Java 9 desktop API);
+        // signal the tree by pid instead, deepest first so nothing is
+        // reparented and lost. SIGTERM first, SIGKILL after the grace.
+        val signal = if (forcibly) OsConstants.SIGKILL else OsConstants.SIGTERM
+        for (pid in treePids) {
+            try {
+                Os.kill(pid, signal)
+            } catch (error: ErrnoException) {
+                // Already exited (ESRCH) is the expected common case.
+                if (error.errno != OsConstants.ESRCH) {
+                    Log.w(TAG, "Dev Box kill pid=$pid signal=$signal failed", error)
+                }
+            } catch (error: Throwable) {
+                Log.w(TAG, "Dev Box kill pid=$pid signal=$signal failed", error)
+            }
+        }
         try {
             child.destroy()
         } catch (error: Throwable) {
             Log.w(TAG, "Dev Box child destroy failed", error)
         }
-        executor.schedule({
+    }
+
+    /**
+     * Pids of the PRoot child and all its descendants, deepest first.
+     * The child is a direct child of this app process; identify it among
+     * our children by its bootstrap argv so other app children are never
+     * signalled. /proc is readable for same-uid processes.
+     */
+    private fun collectTreePids(): List<Int> {
+        val parentByPid = HashMap<Int, Int>()
+        val cmdlineByPid = HashMap<Int, String>()
+        val procEntries = File("/proc").listFiles() ?: return emptyList()
+        for (entry in procEntries) {
+            val pid = entry.name.toIntOrNull() ?: continue
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    child.destroyForcibly()
-                } else {
-                    child.destroy()
-                }
+                // stat: pid (comm) state ppid ... — comm may contain
+                // spaces/parens, so parse fields after the last ')'.
+                val stat = File(entry, "stat").readText(Charsets.UTF_8)
+                val fields = stat.substringAfterLast(')').trim().split(' ')
+                // fields[0] = state, fields[1] = ppid
+                parentByPid[pid] = fields[1].toInt()
+                cmdlineByPid[pid] = File(entry, "cmdline")
+                    .readBytes().toString(Charsets.UTF_8)
             } catch (error: Throwable) {
-                Log.w(TAG, "Dev Box child force-destroy failed", error)
+                // Process exited mid-scan; skip it.
             }
-        }, TERMINATE_GRACE_SECONDS, TimeUnit.SECONDS)
+        }
+        val myPid = Os.getpid()
+        val roots = parentByPid.entries
+            .filter { (pid, ppid) ->
+                ppid == myPid &&
+                    (cmdlineByPid[pid]?.contains(BOOTSTRAP_SCRIPT_NAME) == true)
+            }
+            .map { it.key }
+        if (roots.isEmpty()) return emptyList()
+        val childrenByParent = HashMap<Int, MutableList<Int>>()
+        for ((pid, ppid) in parentByPid) {
+            childrenByParent.getOrPut(ppid) { mutableListOf() }.add(pid)
+        }
+        // Breadth-first from the roots, then reverse so leaves die first.
+        val ordered = mutableListOf<Int>()
+        ordered.addAll(roots)
+        var index = 0
+        while (index < ordered.size) {
+            childrenByParent[ordered[index]]?.let { ordered.addAll(it) }
+            index++
+        }
+        return ordered.reversed()
     }
 
     private fun recordErrorLocked(message: String) {
@@ -666,7 +801,10 @@ class DevBoxSupervisor private constructor(context: Context) {
         private const val RESPAWN_POLL_SECONDS = 1L
         // Terminate grace plus margin for the force-kill to land.
         private const val RESPAWN_WAIT_POLLS = 15
+        private const val BOOTSTRAP_POLL_SECONDS = 5L
+        private const val SDK_COMMIT = "dfff3ea5e2b97b493b0b6495cb290dd2221662ed"
         private const val EXIT_CONFIG = 78
+        private const val BOOTSTRAP_SCRIPT_NAME = "bootstrap.sh"
         private const val MODE_0700 = 0x1C0
         private const val MODE_0600 = 0x180
         private const val MODE_MASK = 0x1FF
@@ -687,16 +825,29 @@ class DevBoxSupervisor private constructor(context: Context) {
             #!/bin/bash
             set -u
             export PYTHONUNBUFFERED=1
+            # mktemp needs TMPDIR to exist (ca-certificates postinst fails
+            # without it); fall back to /tmp if it cannot be created.
+            if [ -n "${'$'}{TMPDIR:-}" ]; then
+              mkdir -p "${'$'}TMPDIR" 2>/dev/null || export TMPDIR=/tmp
+            else
+              export TMPDIR=/tmp
+            fi
+            mkdir -p "${'$'}TMPDIR" /tmp 2>/dev/null || true
             VENV=/opt/musegadget-venv
             SDK_DIR=/opt/muse-gadget-sdk
-            SDK_COMMIT=dfff3ea5e2b97b493b0b6495cb290dd2221662ed
+            SDK_COMMIT=$SDK_COMMIT
             log() { echo "devbox-bootstrap: ${'$'}*"; }
             INSTALL_MARKER="${'$'}VENV/.install-complete-${'$'}SDK_COMMIT"
             if [ ! -f "${'$'}INSTALL_MARKER" ]; then
               log "installing musegadget (first run, needs network)"
               export DEBIAN_FRONTEND=noninteractive
-              apt-get update || exit 1
-              apt-get install -y --no-install-recommends \
+              # Self-repair a rootfs an interrupted bootstrap left behind:
+              # configure half-installed packages and fix broken deps.
+              # Tolerant: on a fresh rootfs these are no-ops.
+              dpkg --configure -a || true
+              apt-get -o DPkg::Lock::Timeout=120 -f install -y || true
+              apt-get -o DPkg::Lock::Timeout=120 update || exit 1
+              apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
                 ca-certificates git python3 python3-venv python3-cryptography || exit 1
               if [ ! -d "${'$'}SDK_DIR/.git" ]; then
                 git clone https://github.com/meta/muse-gadget-sdk "${'$'}SDK_DIR" || exit 1
