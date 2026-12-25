@@ -291,6 +291,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         } catch (error: PreflightException) {
             process = null
             releaseWifiLockLocked()
+            releaseWakeLockLocked()
             recordErrorLocked(error.message ?: "devbox preflight failed")
             appendLogLocked("devbox not retrying until next start: ${error.message}")
         } catch (error: Throwable) {
