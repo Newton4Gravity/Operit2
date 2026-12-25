@@ -387,10 +387,10 @@ class DevBoxSupervisor private constructor(context: Context) {
         val distributions = File(appContext.filesDir, "android-runtime/distributions")
         val candidates = distributions.listFiles()
             ?.filter { candidate: File ->
-                candidate.isDirectory() &&
-                    ROOTFS_DIR_REGEX.matches(candidate.getName())
+                candidate.isDirectory &&
+                    ROOTFS_DIR_REGEX.matches(candidate.name)
             }
-            ?.sortedBy { candidate: File -> candidate.getName() }
+            ?.sortedBy { candidate: File -> candidate.name }
             .orEmpty()
         val ubuntu = candidates.firstOrNull { isUbuntuRootfs(it) }
             ?: throw PreflightException(
@@ -773,7 +773,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         val cmdlineByPid = HashMap<Int, String>()
         val procEntries = File("/proc").listFiles() ?: return emptyList()
         for (entry: File in procEntries) {
-            val pid = entry.getName().toIntOrNull() ?: continue
+            val pid = entry.name.toIntOrNull() ?: continue
             try {
                 // stat: pid (comm) state ppid ... — comm may contain
                 // spaces/parens, so parse fields after the last ')'.
