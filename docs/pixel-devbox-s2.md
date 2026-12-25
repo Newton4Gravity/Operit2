@@ -82,8 +82,9 @@ Steps:
    dir (default `/var/lib/musegadget`) to the Pixel (any file transfer;
    treat them as credentials).
 4. On the Pixel: Workspace settings → Pixel Dev Box → **Import state
-   files**, pick the three files (or import the two JSON files and use
-   **Paste SDK token**). Panel should show `Paired as gadget-xxxxxx`.
+   files**, pick the three files (or use **Paste SDK token** first, then
+   import the two JSON files — the pasted token is retained). Panel
+   should show `Paired as gadget-xxxxxx`.
 5. Toggle **Keep Dev Box running** on (or it restarts itself if already
    running). Log tail should show bootstrap/daemon lines, then the Noise
    session / `link.register` lines from musegadget.

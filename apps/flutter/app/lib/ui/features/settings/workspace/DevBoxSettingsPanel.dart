@@ -111,12 +111,19 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
       setState(() {
         _error =
             'Pick identity.json, pairing.json, and sdk_token together '
-            'from the pairing machine export.';
+            'from the pairing machine export (or paste the SDK token '
+            'first, then pick the two JSON files).';
       });
       return;
     }
     final missing = _stateFileNames.difference(files.keys.toSet());
-    if (missing.isNotEmpty) {
+    // Documented alternative route: two JSON files plus a token already
+    // pasted locally, which the native side retains.
+    final twoJsonWithLocalToken =
+        missing.length == 1 &&
+        missing.contains('sdk_token') &&
+        _status['hasSdkToken'] == true;
+    if (missing.isNotEmpty && !twoJsonWithLocalToken) {
       // Partial state (e.g. token only) cannot pair; make the user say so
       // instead of landing it silently; the native side rejects it too.
       await showDialog<void>(
@@ -124,9 +131,10 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel> {
         builder: (context) => AlertDialog(
           title: const Text('Incomplete pairing state'),
           content: Text(
-            'Missing: ${missing.join(', ')}. All three files '
-            '(identity.json, pairing.json, sdk_token) must be imported '
-            'together to pair. Pick the complete export instead.',
+            'Missing: ${missing.join(', ')}. Import all three files '
+            '(identity.json, pairing.json, sdk_token) together, or '
+            'paste the SDK token first and then import the two JSON '
+            'files.',
           ),
           actions: <Widget>[
             TextButton(
