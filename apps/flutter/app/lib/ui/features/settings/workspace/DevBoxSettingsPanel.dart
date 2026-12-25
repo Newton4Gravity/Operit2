@@ -110,6 +110,13 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel>
         _status = status;
         _logs = logs;
       });
+      // Bottom-first: without this the initial load leaves the view at
+      // offset 0 and _poll's wasPinned check never enables the live tail.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _logScroll.hasClients) {
+          _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
+        }
+      });
     } catch (error) {
       if (!mounted) return;
       setState(() => _error = '$error');
