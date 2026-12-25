@@ -137,7 +137,7 @@ unlock" />
             android:theme="@style/LaunchTheme"
 
             
-android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|colorMode|navigation"
 
             android:hardwareAccelerated="true"
 
@@ -252,7 +252,7 @@ android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestSc
             android:theme="@style/NormalTheme"
 
             
-android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode">
+android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|colorMode|navigation">
 
         </activity>
 

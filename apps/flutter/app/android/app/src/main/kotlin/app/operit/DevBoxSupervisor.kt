@@ -3,6 +3,7 @@ package app.operit
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.wifi.WifiManager
+import android.os.PowerManager
 import android.os.Build
 import android.system.ErrnoException
 import android.system.Os
@@ -55,6 +56,7 @@ class DevBoxSupervisor private constructor(context: Context) {
     private var lastError: String? = prefs.getString(KEY_LAST_ERROR, null)
     private var rootfsPath: String? = prefs.getString(KEY_ROOTFS_PATH, null)
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var restartDeferredForBootstrap: Boolean = false
 
     fun isDesiredRunning(): Boolean = prefs.getBoolean(KEY_DESIRED_RUNNING, false)
@@ -68,6 +70,7 @@ class DevBoxSupervisor private constructor(context: Context) {
                 .apply()
             cancelPendingRestartLocked()
             acquireWifiLockLocked()
+            acquireWakeLockLocked()
             requestSpawnLocked()
         }
         return status()
@@ -78,6 +81,7 @@ class DevBoxSupervisor private constructor(context: Context) {
         synchronized(lock) {
             if (isDesiredRunning()) {
                 acquireWifiLockLocked()
+                acquireWakeLockLocked()
                 requestSpawnLocked()
             }
         }
@@ -100,6 +104,7 @@ class DevBoxSupervisor private constructor(context: Context) {
             child = process
             process = null
             releaseWifiLockLocked()
+            releaseWakeLockLocked()
         }
         terminate(child)
         appendLog("devbox supervisor stopped by user")
@@ -233,6 +238,7 @@ class DevBoxSupervisor private constructor(context: Context) {
                 "bootstrapInProgress" to isBootstrapInProgressLocked(),
                 "hasSdkToken" to File(stateDir, "sdk_token").isFile,
                 "rootfsPath" to rootfsPath,
+                "batteryOptimizationIgnored" to isBatteryOptimizationIgnored(),
                 "stateDir" to stateDir.absolutePath,
             )
         }
@@ -588,6 +594,46 @@ class DevBoxSupervisor private constructor(context: Context) {
         } catch (error: Throwable) {
             Log.w(TAG, "Dev Box chmod failed for ${file.name}", error)
         }
+    }
+
+    /** True when Android will not battery-kill this app in background. */
+    private fun isBatteryOptimizationIgnored(): Boolean = try {
+        val pm = appContext.getSystemService(Context.POWER_SERVICE)
+            as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(appContext.packageName) == true
+    } catch (error: Throwable) {
+        false
+    }
+
+    /**
+     * Partial wake lock while Dev Box is desired-running. The foreground
+     * service alone does not stop CPU suspend between daemon polls on
+     * battery; without this the child can be frozen/killed in background
+     * and the supervisor restart count climbs on every wake.
+     */
+    private fun acquireWakeLockLocked() {
+        if (wakeLock?.isHeld == true) return
+        try {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE)
+                as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "operit:devbox",
+            ).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (error: Throwable) {
+            Log.w(TAG, "Dev Box wake lock acquire failed", error)
+        }
+    }
+
+    private fun releaseWakeLockLocked() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (error: Throwable) {
+            Log.w(TAG, "Dev Box wake lock release failed", error)
+        }
+        wakeLock = null
     }
 
     /**
