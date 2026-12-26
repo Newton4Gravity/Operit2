@@ -1,71 +1,39 @@
-# Operit2 贡献者许可协议（CLA）
+Operit2 Contributor License Agreement (CLA)
+Version: 1.0
+Release Date: November 24, 2026
+This Agreement sets forth the rights you grant when submitting contributions to Operit2. Please read the full terms before signing, especially the sublicensing and commercial licensing provisions in Section 2. You retain the copyright to your contributions; this Agreement does not require a transfer of copyright.
+1. Parties and Scope of Contributions
+"You" means the individual signing this Agreement, or the legal entity or other organization represented by a person authorized to sign on its behalf. "Project Maintainer" means the owner of the Operit2 repository (https://github.com/AAswordman/Operit2) and the holder of the GitHub account AAswordman.
+"Contribution" means any original code, documentation, tests, designs, or other materials that you intentionally submit to Operit2 for inclusion or use by the project, including content submitted via Pull Requests, Issues, or other channels designated by the Project Maintainer. Materials explicitly marked as "非贡献 / Not a Contribution" are not considered Contributions under this Agreement.
+This Agreement applies to the Contributions explicitly listed when you sign, as well as any Contributions you intentionally submit to the project thereafter. Prior Contributions made before signing are not automatically included; they are governed by this Agreement only if the respective rights holder explicitly lists and agrees to include them. The scope of rights for third-party materials is handled in accordance with Section 5.
+2. Copyright License and Commercial Authorization
+To the extent you have the right to grant it, you grant to the Project Maintainer and its licensed recipients a worldwide, perpetual, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, use, modify, prepare derivative works of, publicly display, publicly perform, distribute, and sublicense your Contributions and such derivative works.
+The foregoing license expressly permits the Project Maintainer to release, sublicense, and sell your Contributions and derivative works thereof under AGPL-3.0, other open-source licenses, or proprietary commercial licenses—including dual licensing and closed-source commercial distribution—without obtaining further consent from you or paying you compensation for the rights granted under this Agreement. These rights are limited to the Contributions you have the right to license and do not extend to materials owned by others.
+You remain free to use, license, and distribute your own Contributions. The Project Maintainer and its licensed recipients shall retain any copyright, attribution, and license notices required by applicable law and the relevant licenses.
+3. Patent License
+To the extent you have the right to grant it, you grant to the Project Maintainer and its licensed recipients a worldwide, perpetual, non-exclusive, no-charge, royalty-free, irrevocable (except as stated in this section) patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer your Contributions, and to sublicense these rights.
+This patent license applies only to those patent claims owned or controlled by you that are necessarily infringed by your Contribution alone or by the combination of your Contribution with the target project at the time of submission. If any recipient institutes patent litigation (including a counterclaim) alleging infringement regarding such Contribution or combination, the patent license granted by you under this Agreement to that recipient for that Contribution terminates as of the date such litigation is filed.
+4. Future Operating Entities
+The Project Maintainer may transfer or sublicense the rights obtained under this Agreement, along with the corresponding obligations, to an individual, company, or other organization that takes over the Operit2 project to support project operations, financing, restructuring, or acquisition. The successor receives rights no broader than those granted under this Agreement and shall comply with the corresponding obligations; such arrangements do not transfer your copyright in your Contributions.
+5. Representations and Provenance
+You confirm that:
+ * You have the right to enter into this Agreement and to grant the rights set forth herein.
+ * Your Contribution is your original work, or you have obtained the explicit permissions necessary to grant the licenses under this Agreement. Where the rights of an employer, client, or other organization are involved, you have obtained the necessary authorization; when signing on behalf of an organization, you have the authority to represent it.
+ * For materials not originally created by you, you will clearly label their source, copyright, license, and usage restrictions, and will not submit third-party materials as original Contributions that you can additionally license. The Project Maintainer may use such materials only within the scope granted by their respective rights holders; this Agreement does not override, replace, or circumvent their original licenses.
+ * You will promptly notify the Project Maintainer if you become aware of any facts that affect the foregoing representations or your ability to grant the rights herein.
+6. Warranties, Support, and Trademarks
+Except for the representations and provenance statements expressly made in this Agreement, you provide your Contributions on an "AS IS" basis, without additional warranties of merchantability, fitness for a particular purpose, or non-infringement, unless otherwise required by applicable law. You have no obligation to provide maintenance, support, updates, or other services.
+This Agreement does not grant either party the right to use the trademarks, trade names, or logos of the other party, except as reasonably necessary to describe the origin of a Contribution. Nor does this Agreement obligate the Project Maintainer to accept, publish, or use any Contribution.
+7. Signing and Records
+Please post a standalone comment on your Pull Request using your own GitHub account containing the following statement. For CLA 文本提交 (CLA Text Commit), you must provide the full Git commit SHA of the version of this file you read, which can be obtained from the GitHub file history or permalink; for 签署范围 (Scope of Signing), provide the link to the current PR as well as any historical PRs or commits to be included under this authorization (if any).
+I have read and agree to the Operit2 Contributor License Agreement (CLA) 1.0, confirm that I have the authority to grant the rights herein, and agree that it applies to the contributions listed below and any contributions I submit to the project thereafter.
+CLA Text Commit: [Enter the full Git commit SHA containing the CLA.md you read]
+Scope of Signing: [Enter the current PR link; if including historical contributions, list each PR link or commit SHA]
+Signatory: [Enter your name; if signing on behalf of an organization, also include the full organization name and your representative title]
 
-版本：1.0
-
-发布日期：2026-11-24
-
-本协议约定你向 Operit2 提交贡献时授予的权利。请在签署前阅读完整条款，尤其是第 2 条中的再许可及商业授权。你保留贡献的版权，本协议不要求转让版权。
-
-## 1. 协议主体与贡献范围
-
-“你”指签署本协议的个人，或由有权代表其签署的人员所代表的法人或其他组织。“项目维护者”指 Operit2 仓库（<https://github.com/AAswordman/Operit2>）所有者、GitHub 账号 AAswordman 的持有人。
-
-“贡献”指你有意提交给 Operit2、供项目纳入或使用的原创代码、文档、测试、设计及其他材料，包括通过 Pull Request、Issue 或维护者指定渠道提交的内容。明确标注为“非贡献 / Not a Contribution”的材料不属于本协议的贡献。
-
-本协议适用于你签署时明确列出的贡献，以及此后有意向项目提交的贡献。签署前的其他贡献不自动纳入；只有相应权利人明确列出并同意，才受本协议约束。第三方材料的权利范围按第 5 条处理。
-
-## 2. 版权许可与商业授权
-
-在你有权授权的范围内，你向项目维护者及其许可的接收者授予全球性、永久性、非独占、免许可费、免版税、不可撤销的版权许可，允许其复制、使用、修改、制作衍生作品、公开展示、公开表演、传播、分发你的贡献及其衍生作品，并允许再许可上述权利。
-
-上述许可明确允许项目维护者将你的贡献及其衍生作品按 AGPL-3.0、其他开源许可证或专有商业许可证发布、再许可和销售，包括双重许可及闭源商业发行，而无需就本协议已授予的权利再次征得你的同意或向你支付报酬。这些权利仅限于你有权授予的贡献，不扩展至他人享有权利的材料。
-
-你仍可自行使用、许可和分发自己的贡献。项目维护者及其许可的接收者应保留适用法律及相关许可证要求保留的版权、署名和许可声明。
-
-## 3. 专利许可
-
-在你有权授权的范围内，你向项目维护者及其许可的接收者授予全球性、永久性、非独占、免许可费、免版税、不可撤销（本条所述终止情形除外）的专利许可，允许其制造、委托制造、使用、许诺销售、销售、进口及以其他方式转让你的贡献，并允许就这些权利再许可。
-
-该专利许可仅涵盖你拥有或控制、且因你的贡献本身或其与提交时目标项目的组合而必然受到侵犯的专利权利要求。任何接收者就该贡献或上述组合提起专利侵权诉讼（包括反诉）时，你根据本协议授予该接收者的、针对该贡献的专利许可自诉讼提起之日起终止。
-
-## 4. 未来运营主体
-
-项目维护者可以将本协议项下获得的权利及相应义务转让给承接 Operit2 项目的个人、公司或其他组织，也可以向其再许可，以支持项目运营、融资、重组或收购。承接方获得的权利不超过本协议授予的范围，并应遵守相应义务；此类安排不会转移你对贡献的版权。
-
-## 5. 权利与来源声明
-
-你确认：
-
-- 你有权签署本协议，并有权授予其中约定的权利。
-- 贡献为你的原创，或你已取得作出本协议授权所需的明确许可。涉及雇主、客户或其他组织权利时，你已取得必要授权；代表组织签署时，你具有相应代表权限。
-- 对非你原创的材料，你会明确标注其来源、版权、许可证及使用限制，不将第三方材料作为你可以额外授权的原创贡献提交。维护者只能在相应权利人授予的范围内使用这些材料，本协议不会覆盖、替换或规避其原始许可证。
-- 你会在发现影响上述声明或授权能力的事实时，及时通知项目维护者。
-
-## 6. 保证、支持与商标
-
-除本协议明确作出的权利及来源声明外，你按“现状”提供贡献，不就适销性、特定用途适用性或不侵权作出额外保证；适用法律另有强制规定的除外。你没有义务提供维护、支持、更新或其他服务。
-
-本协议不授予任何一方使用另一方商标、商号或标识的权利；为合理说明贡献来源而进行的使用除外。本协议也不要求项目维护者接受、发布或使用任何贡献。
-
-## 7. 签署与记录
-
-请在你的 Pull Request 中，以自己的 GitHub 账号发表一条独立评论，填写以下声明。`CLA 文本提交` 必须填写你所阅读的本文件所在版本的完整 Git 提交 SHA，可从 GitHub 文件历史或永久链接取得；`签署范围` 应填写当前 PR 的链接，以及需要一并授权的历史 PR 或提交（如有）。
-
-```text
-我已阅读并同意 Operit2 贡献者许可协议（CLA）1.0，确认有权作出其中的授权，并同意其适用于下列贡献及我此后向项目提交的贡献。
-CLA 文本提交：填写包含所阅读 CLA.md 的完整 Git 提交 SHA
-签署范围：填写当前 PR 链接；如包含历史贡献，请逐项列出 PR 链接或提交 SHA
-签署人：填写姓名；代表组织签署时，同时填写组织全称及代表身份
-```
-
-该评论、GitHub 账号、评论链接与时间、协议版本、协议文本提交 SHA 及所列贡献共同构成签署记录。不要在公开评论中填写证件号码、住址等敏感信息。
-
-维护者应在合并前核对每位贡献者均已签署并具有相应授权，确认签署所指向的是本仓库正式公布的对应版本协议，并保存签署记录与协议文本的对应关系。勾选 PR 模板、提交 PR 或在提交信息中添加签署行本身均不代替上述明确签署。多人共同贡献时，每位贡献者均须签署，或由有权代表相关权利人的主体签署并说明覆盖范围。
-
-后续贡献沿用已签署版本；本协议如发生实质性变更，需要另行取得你的明确同意，不能仅通过修改仓库文件扩大既有授权。停止后续贡献不影响对已受本协议覆盖的贡献作出的授权。
-
-## 8. 与项目许可证及既有贡献的关系
-
-本协议规定贡献者授予项目维护者的权利；公开版本的接收者依据该版本所附许可证行使权利。仓库当前公开代码的许可证见 [LICENSE](LICENSE)，本协议的发布不会改变已发布副本适用的许可证。
-
-在采用本协议之前，仅按原贡献规则或 DCO 提交的贡献继续受原有授权约束。维护者需要对其作出超出原许可范围的再许可或商业授权时，必须取得相应权利人的明确授权；本协议不能通过追溯生效取得这些权利。
+This comment, along with your GitHub account, comment link and timestamp, Agreement version, Agreement text commit SHA, and the listed Contributions, collectively constitutes the signing record. Do not include sensitive information such as ID numbers or home addresses in public comments.
+Before merging, the Project Maintainer shall verify that each contributor has signed and possesses the corresponding authority, confirm that the signature points to the officially published version of this Agreement in this repository, and maintain the correspondence between the signing record and the Agreement text. Checking a PR template box, submitting a PR, or adding a sign-off line in a commit message does not substitute for the explicit signing described above. For collaborative contributions involving multiple people, each contributor must sign, or an entity authorized to represent the relevant rights holders must sign and specify the scope of coverage.
+Subsequent Contributions continue to be governed by the signed version; any material changes to this Agreement require your separate explicit consent and cannot expand existing authorizations merely by modifying the repository file. Ceasing future Contributions does not affect the rights already granted for Contributions covered by this Agreement.
+8. Relationship to Project License and Existing Contributions
+This Agreement governs the rights granted by contributors to the Project Maintainer; recipients of public releases exercise their rights under the license accompanying that release. The license for the repository's current public code can be found in LICENSE, and the publication of this Agreement does not alter the licenses applicable to already released copies.
+Contributions submitted prior to the adoption of this Agreement solely under the original contribution rules or DCO remain governed by their original authorizations. If the Project Maintainer needs to sublicense or commercially license those Contributions beyond the scope of their original licenses, explicit authorization must be obtained from the respective rights holders; this Agreement cannot retroactively acquire those rights.
