@@ -173,7 +173,7 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel>
       String? canonical;
       for (final n in _stateFileNames) {
         if (file.name == n ||
-            RegExp('^${RegExp.escape(n)} \\(\\d+\\)$').hasMatch(file.name) ||
+            RegExp('^${RegExp.escape(n)} \\(\\d+\\)\$').hasMatch(file.name) ||
             (n == 'sdk_token' && file.name == 'sdk_token.txt')) {
           canonical = n;
           break;
