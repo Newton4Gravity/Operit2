@@ -151,11 +151,32 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel>
   }
 
   Future<void> _importStateFiles() async {
-    final picked = await openFiles();
+    // Mark busy before the picker backgrounds the app: pauses the 2s
+    // status/log poll while DocumentsUI is foreground, so no channel
+    // work runs against a backgrounded engine during the pick.
+    setState(() { _busy = true; _error = null; });
+    final List<XFile> picked;
+    try {
+      picked = await openFiles();
+    } catch (error) {
+      if (mounted) setState(() { _busy = false; _error = 'File picker failed: $error'; });
+      return;
+    }
+    if (mounted) setState(() => _busy = false);
     if (picked.isEmpty || !mounted) return;
     final files = <String, List<int>>{};
     for (final file in picked) {
-      if (_stateFileNames.contains(file.name)) {
+      // Downloads/extractors rename duplicates ('identity.json (1)',
+      // 'sdk_token.txt'); match the canonical name inside the pick name.
+      String? canonical;
+      for (final n in _stateFileNames) {
+        if (file.name == n || file.name.startsWith('$n ') ||
+            file.name.startsWith('$n.')) {
+          canonical = n;
+          break;
+        }
+      }
+      if (canonical != null) {
         // Check size before reading so an oversized accidental pick shows
         // the validation error instead of loading the whole file.
         final size = await file.length();
@@ -168,7 +189,7 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel>
           });
           return;
         }
-        files[file.name] = await file.readAsBytes();
+        files[canonical] = await file.readAsBytes();
         if (!mounted) return;
       }
     }
