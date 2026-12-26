@@ -82,7 +82,9 @@
 
         android:requestLegacyExternalStorage="true"
 
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"
+
+        android:largeHeap="true">
 
         <activity android:name=".shizuku.EmbeddedShizukuActivity" android:exported="false" android:theme="@style/AppTheme" />
 

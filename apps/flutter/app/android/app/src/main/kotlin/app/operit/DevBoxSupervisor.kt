@@ -132,6 +132,23 @@ class DevBoxSupervisor private constructor(context: Context) {
      * it is running so a new identity takes effect cleanly.
      */
     fun importState(files: Map<String, ByteArray>): Map<String, Any?> {
+        // Durable step log (names/sizes only, never contents) so a failed
+        // import is diagnosable from the panel log tail: no entry at all
+        // means the process died before/at the picker result.
+        appendLog(
+            "devbox import started: " +
+                files.entries.sortedBy { it.key }
+                    .joinToString(", ") { "${it.key} (${it.value.size}B)" },
+        )
+        try {
+            return importStateChecked(files)
+        } catch (error: IllegalArgumentException) {
+            appendLog("devbox import rejected: ${error.message}")
+            throw error
+        }
+    }
+
+    private fun importStateChecked(files: Map<String, ByteArray>): Map<String, Any?> {
         // Two complete routes: all three files together, or the two JSON
         // files when an SDK token was already pasted locally (retained
         // as-is). Any other subset is partial state and rejected.
@@ -744,6 +761,11 @@ class DevBoxSupervisor private constructor(context: Context) {
         // Snapshot the tree now: once the PRoot root dies, grandchildren
         // are reparented and can no longer be found by ancestry.
         val treePids = collectTreePids()
+        appendLog(
+            "devbox terminate child tree pids=" +
+                treePids.joinToString(",") { it.pid.toString() } +
+                " self=${Os.getpid()}",
+        )
         destroyTree(child, treePids, forcibly = false)
         executor.schedule({
             destroyTree(child, treePids, forcibly = true)
@@ -858,7 +880,10 @@ class DevBoxSupervisor private constructor(context: Context) {
             childrenByParent[ordered[index]]?.let { ordered.addAll(it) }
             index++
         }
-        return ordered.reversed().map { TreePid(it, procStartTime(it)) }
+        // Never signal ourselves, whatever ancestry /proc reports.
+        return ordered.reversed()
+            .filter { it != myPid }
+            .map { TreePid(it, procStartTime(it)) }
     }
 
     private fun recordErrorLocked(message: String) {
