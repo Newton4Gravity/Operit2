@@ -166,12 +166,15 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel>
     if (picked.isEmpty || !mounted) return;
     final files = <String, List<int>>{};
     for (final file in picked) {
-      // Downloads/extractors rename duplicates ('identity.json (1)',
-      // 'sdk_token.txt'); match the canonical name inside the pick name.
+      // Downloads/extractors rename duplicates ('identity.json (1)');
+      // accept only the exact canonical name, that duplicate pattern, or
+      // 'sdk_token.txt'. A prefix match would also take backups such as
+      // 'identity.json.bak' and could overwrite the real file.
       String? canonical;
       for (final n in _stateFileNames) {
-        if (file.name == n || file.name.startsWith('$n ') ||
-            file.name.startsWith('$n.')) {
+        if (file.name == n ||
+            RegExp('^${RegExp.escape(n)} \\(\\d+\\)$').hasMatch(file.name) ||
+            (n == 'sdk_token' && file.name == 'sdk_token.txt')) {
           canonical = n;
           break;
         }
