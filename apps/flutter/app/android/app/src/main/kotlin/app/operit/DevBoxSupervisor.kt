@@ -761,6 +761,11 @@ class DevBoxSupervisor private constructor(context: Context) {
         // Snapshot the tree now: once the PRoot root dies, grandchildren
         // are reparented and can no longer be found by ancestry.
         val treePids = collectTreePids()
+        appendLog(
+            "devbox terminate child tree pids=" +
+                treePids.joinToString(",") { it.pid.toString() } +
+                " self=${Os.getpid()}",
+        )
         destroyTree(child, treePids, forcibly = false)
         executor.schedule({
             destroyTree(child, treePids, forcibly = true)
@@ -875,7 +880,10 @@ class DevBoxSupervisor private constructor(context: Context) {
             childrenByParent[ordered[index]]?.let { ordered.addAll(it) }
             index++
         }
-        return ordered.reversed().map { TreePid(it, procStartTime(it)) }
+        // Never signal ourselves, whatever ancestry /proc reports.
+        return ordered.reversed()
+            .filter { it != myPid }
+            .map { TreePid(it, procStartTime(it)) }
     }
 
     private fun recordErrorLocked(message: String) {
