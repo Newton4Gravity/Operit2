@@ -201,6 +201,22 @@ jobs:
           path: tools/release/work/android-v8
           key: ${{ runner.os }}-${{ runner.arch }}-android-v8-${{ hashFiles('tools/build_scripts/prepare_android_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
 
+      - name: Restore persistent debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: operit2-debug-keystore-v1
+
+      - name: Generate debug keystore if missing
+        shell: pwsh
+        run: |
+          $keystorePath = Join-Path $HOME ".android/debug.keystore"
+          if (-not (Test-Path -LiteralPath $keystorePath)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $keystorePath) | Out-Null
+            keytool -genkeypair -v -keystore $keystorePath -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+            if ($LASTEXITCODE -ne 0) { throw "keytool failed to generate debug keystore" }
+          }
+
       - name: Build and package Android app
         shell: pwsh
         run: |
