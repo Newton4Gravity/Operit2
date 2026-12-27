@@ -19,6 +19,15 @@ import io.flutter.plugin.common.MethodChannel
  */
 class DevBoxChannel(private val activity: MainActivity) {
 
+    /**
+     * Engine teardown: release a pending folder pick so its completion
+     * cannot scan/import after the requesting engine is gone (mirrors
+     * DocumentInputChannel.clear).
+     */
+    fun clear() {
+        activity.documentPickerRequest.release(this)
+    }
+
     fun handle(call: MethodCall, result: MethodChannel.Result): Boolean {
         return try {
             when (call.method) {
@@ -121,9 +130,10 @@ class DevBoxChannel(private val activity: MainActivity) {
     private fun scanFolderForStateFiles(treeUri: Uri): Map<String, ByteArray> {
         val resolver = activity.contentResolver
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
-        // canonical name -> (rank, documentId); exact name beats renamed,
-        // shallower beats deeper, so a stray duplicate deeper in the tree
-        // never overwrites the export at the top.
+        // canonical name -> (rank, documentId); exactness is primary and
+        // depth secondary: any exact canonical name beats any renamed
+        // copy (even a shallower one, which may be stale), and among
+        // equals the shallower file wins.
         val found = mutableMapOf<String, Pair<Int, String>>()
         var visited = 0
         fun walk(parentId: String, depth: Int) {
@@ -148,7 +158,7 @@ class DevBoxChannel(private val activity: MainActivity) {
                         walk(docId, depth + 1)
                     } else {
                         val canonical = canonicalStateName(name) ?: continue
-                        val rank = depth * 2 + if (name == canonical) 0 else 1
+                        val rank = if (name == canonical) depth else 100 + depth
                         val existing = found[canonical]
                         if (existing == null || rank < existing.first) {
                             found[canonical] = rank to docId

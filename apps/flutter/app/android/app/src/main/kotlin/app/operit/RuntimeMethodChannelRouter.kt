@@ -81,6 +81,8 @@ class RuntimeMethodChannelRouter(
 
         documentInputChannel.clear()
 
+        devBoxChannel.clear()
+
         runtimeChannel?.setMethodCallHandler(null)
 
         runtimeChannel = null
