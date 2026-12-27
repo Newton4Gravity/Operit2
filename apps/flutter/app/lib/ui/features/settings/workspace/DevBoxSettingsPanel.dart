@@ -238,6 +238,13 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel>
     await _run(() => widget.channel.importState(files));
   }
 
+  Future<void> _importFromFolder() async {
+    // Busy before the folder picker backgrounds the app, same poll
+    // pause as the file picker. Native side scans the granted folder
+    // for identity.json / pairing.json / sdk_token and imports.
+    await _run(() => widget.channel.importFromFolder());
+  }
+
   Future<void> _pasteSdkToken() async {
     final controller = TextEditingController();
     final token = await showDialog<String>(
@@ -391,6 +398,10 @@ class _DevBoxSettingsPanelState extends State<DevBoxSettingsPanel>
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
+                OutlinedButton(
+                  onPressed: _busy ? null : _importFromFolder,
+                  child: const Text('Import from folder'),
+                ),
                 OutlinedButton(
                   onPressed: _busy ? null : _importStateFiles,
                   child: const Text('Import state files'),
