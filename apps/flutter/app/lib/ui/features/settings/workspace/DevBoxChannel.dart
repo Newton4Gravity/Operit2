@@ -54,6 +54,15 @@ class DevBoxChannel {
     return result ?? <String, dynamic>{};
   }
 
+  /// Folder import: native SAF folder pick + scan for the state files,
+  /// then the same atomic import as [importState].
+  Future<Map<String, dynamic>> importFromFolder() async {
+    final result = await _channel.invokeMapMethod<String, dynamic>(
+      'devBoxImportFromFolder',
+    );
+    return result ?? <String, dynamic>{};
+  }
+
   /// Stores an SDK token pasted locally in the app.
   Future<Map<String, dynamic>> setSdkToken(String token) async {
     final result = await _channel.invokeMapMethod<String, dynamic>(

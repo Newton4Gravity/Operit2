@@ -1,6 +1,11 @@
 package app.operit
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Base64
+import java.io.ByteArrayOutputStream
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
@@ -50,6 +55,10 @@ class DevBoxChannel(private val activity: MainActivity) {
                     result.success(DevBoxSupervisor.get(activity).importState(files))
                     true
                 }
+                "devBoxImportFromFolder" -> {
+                    importFromFolder(result)
+                    true
+                }
                 "devBoxSetSdkToken" -> {
                     val token = call.argument<String>("token")
                         ?: throw IllegalArgumentException("token argument is required")
@@ -68,7 +77,133 @@ class DevBoxChannel(private val activity: MainActivity) {
         }
     }
 
+    /**
+     * Folder import (Tapebound-style): the user grants one folder via SAF
+     * OpenDocumentTree and we scan it (depth-limited) for the pairing
+     * state files instead of making them multi-select exact files in
+     * DocumentsUI. Found bytes go through the same atomic
+     * DevBoxSupervisor.importState validation/logging as the file picker.
+     */
+    private fun importFromFolder(result: MethodChannel.Result) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.documentPickerRequest.launch(
+            owner = this,
+            start = { requestCode ->
+                @Suppress("DEPRECATION")
+                activity.startActivityForResult(intent, requestCode)
+            },
+            complete = { resultCode, data ->
+                val treeUri = data?.data
+                if (resultCode != Activity.RESULT_OK || treeUri == null) {
+                    result.error("DEVBOX_CANCELLED", "Folder pick cancelled", null)
+                } else {
+                // SAF queries + reads are IPC/IO: keep them off the UI
+                // thread, reply back on it.
+                Thread {
+                    try {
+                        val files = scanFolderForStateFiles(treeUri)
+                        val status = DevBoxSupervisor.get(activity).importState(files)
+                        activity.runOnUiThread { result.success(status) }
+                    } catch (error: Throwable) {
+                        activity.runOnUiThread {
+                            result.error("DEVBOX_ERROR", error.message, null)
+                        }
+                    }
+                }.apply { isDaemon = true; name = "devbox-folder-import" }.start()
+                }
+            },
+            fail = { code, message -> result.error(code, message, null) },
+        )
+    }
+
+    private fun scanFolderForStateFiles(treeUri: Uri): Map<String, ByteArray> {
+        val resolver = activity.contentResolver
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        // canonical name -> (rank, documentId); exact name beats renamed,
+        // shallower beats deeper, so a stray duplicate deeper in the tree
+        // never overwrites the export at the top.
+        val found = mutableMapOf<String, Pair<Int, String>>()
+        var visited = 0
+        fun walk(parentId: String, depth: Int) {
+            if (depth > MAX_SCAN_DEPTH || visited >= MAX_SCAN_ENTRIES) return
+            val childrenUri =
+                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+            resolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null, null, null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (++visited > MAX_SCAN_ENTRIES) return
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        walk(docId, depth + 1)
+                    } else {
+                        val canonical = canonicalStateName(name) ?: continue
+                        val rank = depth * 2 + if (name == canonical) 0 else 1
+                        val existing = found[canonical]
+                        if (existing == null || rank < existing.first) {
+                            found[canonical] = rank to docId
+                        }
+                    }
+                }
+            }
+        }
+        walk(rootId, 0)
+        require(found.isNotEmpty()) {
+            "no pairing state files found in that folder (looked for " +
+                "identity.json, pairing.json, sdk_token)"
+        }
+        return found.mapValues { (canonical, rankAndId) ->
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri, rankAndId.second,
+            )
+            val bytes = resolver.openInputStream(docUri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    require(out.size() <= MAX_STATE_FILE_BYTES) {
+                        "$canonical is larger than 1 MiB and cannot be a " +
+                            "pairing state file"
+                    }
+                }
+                out.toByteArray()
+            } ?: throw IllegalArgumentException("could not read $canonical")
+            bytes
+        }
+    }
+
+    /** Same normalization as the Dart file picker: exact, 'name (N)', sdk_token.txt. */
+    private fun canonicalStateName(name: String): String? {
+        for (canonical in STATE_FILE_NAMES) {
+            if (name == canonical ||
+                Regex("^" + Regex.escape(canonical) + " \\(\\d+\\)\$")
+                    .matches(name) ||
+                (canonical == "sdk_token" && name == "sdk_token.txt")
+            ) {
+                return canonical
+            }
+        }
+        return null
+    }
+
     companion object {
         private const val DEFAULT_LOG_BYTES = 16 * 1024
+        private const val MAX_SCAN_DEPTH = 3
+        private const val MAX_SCAN_ENTRIES = 500
+        private const val MAX_STATE_FILE_BYTES = 1024 * 1024
+        private val STATE_FILE_NAMES =
+            listOf("identity.json", "pairing.json", "sdk_token")
     }
 }
