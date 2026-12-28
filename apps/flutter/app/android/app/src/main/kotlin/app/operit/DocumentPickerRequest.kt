@@ -1,6 +1,7 @@
 package app.operit
 
 import android.content.Intent
+import android.util.Log
 
 /** Owns the Activity's single document picker across all Flutter engines. */
 internal class DocumentPickerRequest {
@@ -15,6 +16,15 @@ internal class DocumentPickerRequest {
     )
 
     private var pending: Request? = null
+
+    /**
+     * Fallback for a result whose requesting engine/activity instance is
+     * gone (activity destroyed behind DocumentsUI, completion nulled by
+     * release, or a recreated activity with no pending request). Returns
+     * true when the handler consumed the result (e.g. a durable
+     * pending-import marker matched); false leaves it dropped, logged.
+     */
+    var droppedResultHandler: ((Int, Intent?) -> Boolean)? = null
 
     /** Starts a picker and keeps its completion bound to the requesting engine. */
     fun launch(
@@ -42,7 +52,15 @@ internal class DocumentPickerRequest {
         if (requestCode != REQUEST_CODE) return false
         val request = pending
         pending = null
-        request?.complete?.invoke(resultCode, data)
+        val complete = request?.complete
+        if (complete != null) {
+            complete.invoke(resultCode, data)
+        } else if (droppedResultHandler?.invoke(resultCode, data) != true) {
+            Log.w(
+                "DocumentPickerRequest",
+                "picker result dropped: no pending request and no durable handler consumed it",
+            )
+        }
         return true
     }
 
