@@ -149,7 +149,16 @@ class DevBoxChannel(private val activity: MainActivity) {
                 }
             },
             fail = { code, message ->
-                pendingImportMarker.delete()
+                // Preserve the marker on CHANNEL_CLOSED: engine teardown
+                // behind DocumentsUI releases this request, and the
+                // recreated activity needs the marker to finish the
+                // import via handleDroppedFolderResult. PICK_IN_PROGRESS
+                // likewise leaves any awaiting import's marker intact.
+                // Only a genuine launch failure clears it; cancel and
+                // complete delete it in complete above.
+                if (code == "PICK_FAILED") {
+                    pendingImportMarker.delete()
+                }
                 result.error(code, message, null)
             },
         )
