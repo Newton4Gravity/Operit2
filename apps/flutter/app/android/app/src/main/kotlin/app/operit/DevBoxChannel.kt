@@ -5,7 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Base64
+import android.util.Log
 import java.io.ByteArrayOutputStream
+import java.io.File
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
@@ -18,6 +20,20 @@ import io.flutter.plugin.common.MethodChannel
  * command. State file contents and the SDK token are never logged.
  */
 class DevBoxChannel(private val activity: MainActivity) {
+
+    init {
+        // Survives engine teardown on purpose: if the activity/engine is
+        // destroyed behind DocumentsUI, the returning folder result has
+        // no live Dart Result, but the durable marker lets us finish the
+        // import natively. A recreated activity's channel overwrites
+        // this with its own handler.
+        activity.documentPickerRequest.droppedResultHandler = { resultCode, data ->
+            handleDroppedFolderResult(resultCode, data)
+        }
+    }
+
+    private val pendingImportMarker: File
+        get() = File(activity.filesDir, PENDING_IMPORT_MARKER)
 
     /**
      * Engine teardown: release a pending folder pick so its completion
@@ -94,6 +110,14 @@ class DevBoxChannel(private val activity: MainActivity) {
      * DevBoxSupervisor.importState validation/logging as the file picker.
      */
     private fun importFromFolder(result: MethodChannel.Result) {
+        // Durable marker first: if this activity/engine instance dies
+        // behind DocumentsUI, handleDroppedFolderResult uses it to
+        // recognize and finish the import on the recreated instance.
+        try {
+            pendingImportMarker.writeText(System.currentTimeMillis().toString())
+        } catch (error: Throwable) {
+            Log.w(TAG, "could not write pending folder-import marker", error)
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -104,6 +128,7 @@ class DevBoxChannel(private val activity: MainActivity) {
                 activity.startActivityForResult(intent, requestCode)
             },
             complete = { resultCode, data ->
+                pendingImportMarker.delete()
                 val treeUri = data?.data
                 if (resultCode != Activity.RESULT_OK || treeUri == null) {
                     result.error("DEVBOX_CANCELLED", "Folder pick cancelled", null)
@@ -123,8 +148,49 @@ class DevBoxChannel(private val activity: MainActivity) {
                 }.apply { isDaemon = true; name = "devbox-folder-import" }.start()
                 }
             },
-            fail = { code, message -> result.error(code, message, null) },
+            fail = { code, message ->
+                pendingImportMarker.delete()
+                result.error(code, message, null)
+            },
         )
+    }
+
+    /**
+     * Folder result with no live requesting engine (activity/engine
+     * destroyed behind DocumentsUI). Consumes the result only when the
+     * durable marker says a DevBox folder import was awaiting it; the
+     * scan + importState run natively, and the status panel re-reads
+     * state on resume. Returns false (result dropped, logged by the
+     * picker) when no marker exists, so other pickers are unaffected.
+     */
+    private fun handleDroppedFolderResult(resultCode: Int, data: Intent?): Boolean {
+        val marker = pendingImportMarker
+        if (!marker.exists()) return false
+        marker.delete()
+        val treeUri = data?.data
+        if (resultCode != Activity.RESULT_OK || treeUri == null) {
+            Log.i(TAG, "durable folder import: pick cancelled after recreation")
+            return true
+        }
+        Log.i(TAG, "durable folder import: finishing import after recreation")
+        try {
+            activity.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (error: Throwable) {
+            Log.w(TAG, "takePersistableUriPermission failed; trying transient grant", error)
+        }
+        Thread {
+            try {
+                val files = scanFolderForStateFiles(treeUri)
+                DevBoxSupervisor.get(activity).importState(files)
+                Log.i(TAG, "durable folder import: state imported")
+            } catch (error: Throwable) {
+                Log.w(TAG, "durable folder import failed", error)
+            }
+        }.apply { isDaemon = true; name = "devbox-folder-import-durable" }.start()
+        return true
     }
 
     private fun scanFolderForStateFiles(treeUri: Uri): Map<String, ByteArray> {
@@ -209,6 +275,8 @@ class DevBoxChannel(private val activity: MainActivity) {
     }
 
     companion object {
+        private const val TAG = "DevBoxChannel"
+        private const val PENDING_IMPORT_MARKER = "devbox-pending-folder-import"
         private const val DEFAULT_LOG_BYTES = 16 * 1024
         private const val MAX_SCAN_DEPTH = 3
         private const val MAX_SCAN_ENTRIES = 500

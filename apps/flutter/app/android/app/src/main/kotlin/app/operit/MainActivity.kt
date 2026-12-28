@@ -31,6 +31,7 @@ class MainActivity : FlutterActivity() {
 
     /** Initializes the runtime host while Flutter owns the system bar layout. */
     override fun onCreate(savedInstanceState: Bundle?) {
+        Log.i(TAG, "onCreate recreated=" + (savedInstanceState != null))
         super.onCreate(savedInstanceState)
         activeActivity = this
         recordNotificationActivation(intent)
@@ -46,6 +47,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        Log.i(TAG, "onDestroy finishing=" + isFinishing)
         if (activeActivity === this) {
             activeActivity = null
         }
