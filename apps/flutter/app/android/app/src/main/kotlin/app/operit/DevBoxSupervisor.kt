@@ -261,6 +261,16 @@ class DevBoxSupervisor private constructor(context: Context) {
         }
     }
 
+    /**
+     * Appends a caller outcome to the supervisor log the status panel
+     * tails, for paths (e.g. durable folder import after activity
+     * recreation) whose result has no live UI caller to report to.
+     * Callers must never pass state file contents or tokens.
+     */
+    fun logNote(line: String) {
+        appendLog(line)
+    }
+
     fun logs(maxBytes: Int): String {
         val limit = maxBytes.coerceIn(1024, MAX_LOG_READ_BYTES)
         synchronized(lock) {

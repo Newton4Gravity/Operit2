@@ -110,20 +110,34 @@ class DevBoxChannel(private val activity: MainActivity) {
      * DevBoxSupervisor.importState validation/logging as the file picker.
      */
     private fun importFromFolder(result: MethodChannel.Result) {
-        // Durable marker first: if this activity/engine instance dies
-        // behind DocumentsUI, handleDroppedFolderResult uses it to
-        // recognize and finish the import on the recreated instance.
-        try {
-            pendingImportMarker.writeText(System.currentTimeMillis().toString())
-        } catch (error: Throwable) {
-            Log.w(TAG, "could not write pending folder-import marker", error)
-        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // Persistable flag so the durable path can legally call
+            // takePersistableUriPermission on the returned tree URI;
+            // without it that call throws SecurityException.
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            )
         }
         activity.documentPickerRequest.launch(
             owner = this,
             start = { requestCode ->
+                // Durable marker written only once the picker is
+                // actually launching: if this activity/engine instance
+                // dies behind DocumentsUI, handleDroppedFolderResult
+                // uses it to recognize and finish the import on the
+                // recreated instance. Writing it before launch() would
+                // orphan it on PICK_IN_PROGRESS (another picker open),
+                // and a later dropped result from any picker would be
+                // hijacked as a state-folder import. A launch throw
+                // reaches fail as PICK_FAILED, which deletes it.
+                try {
+                    pendingImportMarker.writeText(
+                        System.currentTimeMillis().toString(),
+                    )
+                } catch (error: Throwable) {
+                    Log.w(TAG, "could not write pending folder-import marker", error)
+                }
                 @Suppress("DEPRECATION")
                 activity.startActivityForResult(intent, requestCode)
             },
@@ -168,35 +182,82 @@ class DevBoxChannel(private val activity: MainActivity) {
      * Folder result with no live requesting engine (activity/engine
      * destroyed behind DocumentsUI). Consumes the result only when the
      * durable marker says a DevBox folder import was awaiting it; the
-     * scan + importState run natively, and the status panel re-reads
+     * scan + importState run natively, outcomes go to the supervisor
+     * log the panel tails, and the status panel re-reads
      * state on resume. Returns false (result dropped, logged by the
      * picker) when no marker exists, so other pickers are unaffected.
      */
     private fun handleDroppedFolderResult(resultCode: Int, data: Intent?): Boolean {
         val marker = pendingImportMarker
         if (!marker.exists()) return false
+        // TTL: the marker timestamp bounds how long a dropped result
+        // may be claimed as this import. An expired or unreadable
+        // marker is deleted and the result ignored (not consumed),
+        // so a stale marker can never hijack a later picker result.
+        val writtenAt = try {
+            marker.readText(Charsets.UTF_8).trim().toLongOrNull()
+        } catch (error: Throwable) {
+            null
+        }
         marker.delete()
+        val ageMillis = writtenAt?.let { System.currentTimeMillis() - it }
+        if (ageMillis == null || ageMillis < 0 ||
+            ageMillis > PENDING_IMPORT_TTL_MILLIS
+        ) {
+            Log.w(TAG, "durable folder import: stale marker ignored")
+            DevBoxSupervisor.get(activity).logNote(
+                "devbox durable folder import: stale pending marker " +
+                    "ignored (expired or unreadable)",
+            )
+            return false
+        }
+        val supervisor = DevBoxSupervisor.get(activity)
         val treeUri = data?.data
         if (resultCode != Activity.RESULT_OK || treeUri == null) {
             Log.i(TAG, "durable folder import: pick cancelled after recreation")
+            supervisor.logNote(
+                "devbox durable folder import: pick cancelled after recreation",
+            )
             return true
         }
         Log.i(TAG, "durable folder import: finishing import after recreation")
-        try {
-            activity.contentResolver.takePersistableUriPermission(
-                treeUri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        } catch (error: Throwable) {
-            Log.w(TAG, "takePersistableUriPermission failed; trying transient grant", error)
+        supervisor.logNote(
+            "devbox durable folder import: finishing import after recreation",
+        )
+        // Only take a persistable grant the picker actually offered;
+        // calling takePersistableUriPermission without the flag in
+        // the result throws. The transient grant covers the scan.
+        val offeredFlags = data?.flags ?: 0
+        if (offeredFlags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
+            try {
+                activity.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (error: Throwable) {
+                Log.w(
+                    TAG,
+                    "takePersistableUriPermission failed; using transient grant",
+                    error,
+                )
+            }
         }
         Thread {
             try {
                 val files = scanFolderForStateFiles(treeUri)
-                DevBoxSupervisor.get(activity).importState(files)
+                supervisor.importState(files)
                 Log.i(TAG, "durable folder import: state imported")
+                supervisor.logNote(
+                    "devbox durable folder import: state imported " +
+                        "after recreation",
+                )
             } catch (error: Throwable) {
+                // Visible in the panel log tail, not just logcat: a
+                // scan failure never reaches importState's own log.
                 Log.w(TAG, "durable folder import failed", error)
+                supervisor.logNote(
+                    "devbox durable folder import failed: ${error.message}",
+                )
             }
         }.apply { isDaemon = true; name = "devbox-folder-import-durable" }.start()
         return true
@@ -286,6 +347,9 @@ class DevBoxChannel(private val activity: MainActivity) {
     companion object {
         private const val TAG = "DevBoxChannel"
         private const val PENDING_IMPORT_MARKER = "devbox-pending-folder-import"
+        // A folder pick left open longer than this is not claimed by
+        // the durable path; the user can simply pick again.
+        private const val PENDING_IMPORT_TTL_MILLIS = 60L * 60L * 1000L
         private const val DEFAULT_LOG_BYTES = 16 * 1024
         private const val MAX_SCAN_DEPTH = 3
         private const val MAX_SCAN_ENTRIES = 500
